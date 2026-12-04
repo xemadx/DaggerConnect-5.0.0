@@ -16,12 +16,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/m
 curl -fsSL https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/setup.sh | sudo bash
 ```
 
-اسکریپت `setup.sh` فایل‌های بسته را در مسیر `/opt/DaggerConnect-5.0.0` دانلود کرده، صحت‌سنجی `SHA256SUMS` را انجام می‌دهد و منوی نصب `install.sh` را اجرا می‌کند.
+اسکریپت `setup.sh` فایل‌های بسته را در مسیر `/opt/DaggerConnect-5.0.0` دانلود کرده، صحت‌سنجی `SHA256SUMS` را انجام می‌دهد، دستور `dagger` را در `/usr/local/bin/dagger` می‌سازد و منوی نصب `install.sh` را اجرا می‌کند.
 
-برای باز کردن دوباره منوی مدیریت در آینده:
+برای باز کردن دوباره منوی مدیریت در آینده کافی است بزنید:
 
 ```bash
-sudo bash /opt/DaggerConnect-5.0.0/install.sh
+dagger
 ```
 
 ## ساختار مخزن

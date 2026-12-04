@@ -96,6 +96,17 @@ main() {
     chmod 755 "$INSTALL_DIR/install.sh" "$INSTALL_DIR/DaggerConnect"
     chmod 644 "$INSTALL_DIR/runtime-manifest.json" "$INSTALL_DIR/runtime.tar.gz" "$INSTALL_DIR/SHA256SUMS"
 
+    mkdir -p /usr/local/bin
+    cat > /usr/local/bin/dagger <<EOF
+#!/usr/bin/env bash
+if [ "\${EUID:-\$(id -u)}" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+    exec sudo bash "$INSTALL_DIR/install.sh" "\$@"
+fi
+exec bash "$INSTALL_DIR/install.sh" "\$@"
+EOF
+    chmod 755 /usr/local/bin/dagger
+    ok "Command ready: dagger"
+
     cd "$INSTALL_DIR"
     if [ ! -t 0 ] && [ -r /dev/tty ]; then
         exec bash "$INSTALL_DIR/install.sh" "$@" </dev/tty
