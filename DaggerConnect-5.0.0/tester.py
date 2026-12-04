@@ -780,11 +780,13 @@ def print_scoreboard(results):
         )
 
     cprint(f"{BOLD}{'=' * 84}{NC}")
+    summary = {}
     if ranked:
         ranked.sort(key=lambda x: x["score"], reverse=True)
         best = ranked[0]
         fastest = max(ranked, key=lambda x: x["down_mbps"] + x["up_mbps"])
         lowest_lat = min(ranked, key=lambda x: x["avg_ms"] + x["jitter_ms"] * 2.0)
+        summary = {"best": best, "fastest": fastest, "gaming": lowest_lat, "ranked": ranked}
 
         cprint(f"  {GREEN}{BOLD}BEST OVERALL :{NC} {BOLD}{best['label']}{NC}  (Down {best['down_mbps']} Mbps | Up {best['up_mbps']} Mbps | Ping {best['avg_ms']} ms | Jitter {best['jitter_ms']} ms)")
         if fastest["label"] != best["label"]:
@@ -798,6 +800,7 @@ def print_scoreboard(results):
         cprint("   2) Severe filtering in this direction — try running Server on the Foreign VPS and Client on Iran,")
         cprint("      or use xhttps with Cloudflare CDN enabled.")
     cprint("")
+    return summary
 
 
 # --- Server Controller ---
@@ -813,7 +816,7 @@ def run_server_mode(args):
     cert, key = generate_self_signed_cert(workdir)
     done_event = threading.Event()
     lock = threading.Lock()
-    state = {"map_bind": None, "map_target": None, "spec": None}
+    state = {"map_bind": None, "map_target": None, "spec": None, "client_ip": "", "cf_cfg": None}
 
     link_payload = {
         "v": 1,
@@ -875,6 +878,9 @@ def run_server_mode(args):
                     map_bind = pick_free_tcp_port()
                     map_target = data["map_target"]
                     cli_ip = data.get("client_ip") or self.client_address[0]
+                    state["client_ip"] = cli_ip
+                    if spec.get("cf"):
+                        state["cf_cfg"] = spec["cf"]
                     ctx = {
                         "psk": psk,
                         "profile_id": "DC-LINKTEST",
@@ -934,7 +940,20 @@ def run_server_mode(args):
             if self.path == "/finish":
                 with lock:
                     runner.stop()
-                print_scoreboard(data.get("results", []))
+                summary = print_scoreboard(data.get("results", []))
+                if args.result_out:
+                    out_doc = {
+                        "server_ip": args.ip,
+                        "server_local_ip": server_local_ip,
+                        "server_ip6": srv_ip6,
+                        "client_ip": data.get("client_ip") or state["client_ip"],
+                        "tunnel_port": args.tunnel_port,
+                        "cf": state["cf_cfg"],
+                        "summary": summary,
+                    }
+                    with open(args.result_out, "w", encoding="utf-8") as f:
+                        json.dump(out_doc, f, indent=2)
+                    os.chmod(args.result_out, 0o600)
                 done_event.set()
                 return self._reply(200, {"ok": True})
 
@@ -1183,6 +1202,7 @@ def run_client_mode(args):
                 pass
 
             probe_res["label"] = label
+            probe_res["spec"] = spec
             results.append(probe_res)
             if probe_res.get("ok"):
                 cprint(
@@ -1193,7 +1213,7 @@ def run_client_mode(args):
                 cprint(f" {RED}FAIL{NC} ({probe_res.get('error', 'failed')})")
 
         try:
-            api_call(base_url, "/finish", token, method="POST", payload={"results": results}, timeout=15)
+            api_call(base_url, "/finish", token, method="POST", payload={"results": results, "client_ip": seen_cli_ip}, timeout=15)
         except Exception:
             pass
     except KeyboardInterrupt:
@@ -1220,6 +1240,7 @@ def main():
     ps.add_argument("--ip", required=True)
     ps.add_argument("--ctrl-port", type=int, default=24443)
     ps.add_argument("--tunnel-port", type=int, default=24444)
+    ps.add_argument("--result-out", default="")
 
     pc = sub.add_parser("client")
     pc.add_argument("--launcher", required=True)

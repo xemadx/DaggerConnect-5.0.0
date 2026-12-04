@@ -194,10 +194,10 @@ ask_psk() {
 }
 
 ask_service_name() {
-    local svc_name svc_file
+    local default_name="${1:-}" svc_name svc_file
 
     while true; do
-        ask LABEL "Service name" ""
+        ask LABEL "Service name" "$default_name"
         if [ -z "$LABEL" ]; then
             warn "Service Name cannot be empty."
             continue
@@ -2605,9 +2605,14 @@ list_services() {
 }
 
 ask_pair_profile_id() {
+    local default_id="${1:-}"
     info "Match the profile ID on both ends; use a different ID for each tunnel."
     while true; do
-        ask_required PAIR_PROFILE_ID "Pairing profile ID"
+        if [ -n "$default_id" ]; then
+            ask PAIR_PROFILE_ID "Pairing profile ID" "$default_id"
+        else
+            ask_required PAIR_PROFILE_ID "Pairing profile ID"
+        fi
         if [[ "$PAIR_PROFILE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]]; then
             break
         fi
@@ -2864,6 +2869,7 @@ install_server() {
     echo ""
     echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
     echo ""
+    print_pair_command
 }
 
 install_client() {
@@ -3455,6 +3461,409 @@ linktest_run() {
     return "$rc"
 }
 
+build_pair_link() {
+    local dc6_target="${DC6_IPV6:-}"
+    if [ "$TRANSPORT" = "dc6" ] && [ "$dc6_target" = "::" ]; then
+        dc6_target=$(ip -6 -j addr show scope global 2>/dev/null | python3 -c '
+import ipaddress, json, sys
+try:
+    for iface in json.load(sys.stdin):
+        for a in iface.get("addr_info", []):
+            ip = ipaddress.ip_address(a.get("local", ""))
+            if ip.version == 6 and not ip.is_link_local and not ip.is_loopback and not ip.is_multicast:
+                print(str(ip)); sys.exit(0)
+except Exception:
+    pass
+' 2>/dev/null || true)
+    fi
+    PAIR_SVC="$SERVICE_NAME" \
+    PAIR_PID="${PAIR_PROFILE_ID:-default}" \
+    PAIR_TR="$TRANSPORT" \
+    PAIR_IP="$SERVER_PUBLIC_IP" \
+    PAIR_PORT="$PORT" \
+    PAIR_PSK="$PSK" \
+    PAIR_POOL="${CLIENT_CONN_POOL:-6}" \
+    PAIR_WS_PATH="${WS_PATH:-/ws}" \
+    PAIR_HTTP_DOMAIN="${HTTP_DOMAIN:-www.google.com}" \
+    PAIR_HTTP_PATH="${HTTP_PATH:-/search}" \
+    PAIR_QM_MTU="${QM_MTU:-1350}" \
+    PAIR_QM_BLOCK="${QM_BLOCK:-aes}" \
+    PAIR_QM_PROFILE="${QM_PROFILE:-}" \
+    PAIR_XHTTP_PATH="${XHTTP_PATH:-/api/v2}" \
+    PAIR_XHTTP_MODE="${XHTTP_MODE:-auto}" \
+    PAIR_XHTTP_CDN="${XHTTP_CDN:-false}" \
+    PAIR_XHTTP_CDN_HOST="${XHTTP_CDN_HOST:-}" \
+    PAIR_XHTTP_CDN_PORT="${XHTTP_CDN_PORT:-443}" \
+    PAIR_XHTTP_CDN_IPS="${XHTTP_CDN_IPS:-}" \
+    PAIR_XHTTP_INSECURE="${XHTTP_INSECURE:-true}" \
+    PAIR_XHTTP_ORIGIN_PORT="${XHTTP_ORIGIN_PORT:-8443}" \
+    PAIR_XHTTP_PUBLIC_IP="${XHTTP_PUBLIC_IP:-}" \
+    PAIR_TUN_ENCAP="${TUN_ENCAP:-ipx}" \
+    PAIR_TUN_PROFILE="${TUN_PROFILE:-tcp}" \
+    PAIR_TUN_L4_PORT="${TUN_L4_PORT:-443}" \
+    PAIR_TUN_DCPI="${TUN_DCPI:-no}" \
+    PAIR_TUN_LOCAL_IP="${TUN_LOCAL_IP:-}" \
+    PAIR_TUN_LOCAL_ADDR="${TUN_LOCAL_ADDR:-10.0.0.1}" \
+    PAIR_TUN_REMOTE_ADDR="${TUN_REMOTE_ADDR:-10.0.0.2}" \
+    PAIR_TUN_HB="${TUN_HEARTBEAT_SEC:-10}" \
+    PAIR_TUN_IDLE="${TUN_IDLE_TIMEOUT_SEC:-90}" \
+    PAIR_TUN_SPOOF_SRC="${TUN_SPOOF_SRC:-}" \
+    PAIR_TUN_SPOOF_DST="${TUN_SPOOF_DST:-}" \
+    PAIR_DC6_IPV6="$dc6_target" \
+    python3 -c '
+import base64, json, os
+e = os.environ
+d = {
+    "v": 1,
+    "svc": e["PAIR_SVC"],
+    "pid": e["PAIR_PID"],
+    "tr": e["PAIR_TR"],
+    "ip": e["PAIR_IP"],
+    "port": int(e["PAIR_PORT"]),
+    "psk": e["PAIR_PSK"],
+    "pool": int(e["PAIR_POOL"]),
+}
+tr = d["tr"]
+if tr in ("ws", "wss"):
+    d["ws_path"] = e["PAIR_WS_PATH"]
+elif tr in ("http", "https"):
+    d["http_domain"] = e["PAIR_HTTP_DOMAIN"]
+    d["http_path"] = e["PAIR_HTTP_PATH"]
+elif tr == "quantum":
+    d["qm_mtu"] = int(e["PAIR_QM_MTU"])
+    d["qm_block"] = e["PAIR_QM_BLOCK"]
+    if e["PAIR_QM_PROFILE"]:
+        d["qm_profile"] = e["PAIR_QM_PROFILE"]
+elif tr in ("xhttp", "xhttps"):
+    d["x_path"] = e["PAIR_XHTTP_PATH"]
+    d["x_mode"] = e["PAIR_XHTTP_MODE"]
+    d["x_cdn"] = e["PAIR_XHTTP_CDN"]
+    d["x_ins"] = e["PAIR_XHTTP_INSECURE"]
+    if d["x_cdn"] == "true":
+        d["x_host"] = e["PAIR_XHTTP_CDN_HOST"]
+        d["x_cport"] = int(e["PAIR_XHTTP_CDN_PORT"])
+        d["x_ips"] = e["PAIR_XHTTP_CDN_IPS"]
+        d["x_oport"] = int(e["PAIR_XHTTP_ORIGIN_PORT"])
+        d["x_pub"] = e["PAIR_XHTTP_PUBLIC_IP"]
+elif tr == "tun":
+    d["tun_enc"] = e["PAIR_TUN_ENCAP"]
+    d["tun_prof"] = e["PAIR_TUN_PROFILE"]
+    d["tun_l4"] = e["PAIR_TUN_L4_PORT"]
+    d["tun_dcpi"] = e["PAIR_TUN_DCPI"]
+    d["tun_srv_ip"] = e["PAIR_TUN_LOCAL_IP"]
+    d["tun_la"] = e["PAIR_TUN_REMOTE_ADDR"]
+    d["tun_ra"] = e["PAIR_TUN_LOCAL_ADDR"]
+    d["tun_hb"] = int(e["PAIR_TUN_HB"])
+    d["tun_idle"] = int(e["PAIR_TUN_IDLE"])
+    if e["PAIR_TUN_SPOOF_SRC"]:
+        d["tun_ss"] = e["PAIR_TUN_SPOOF_DST"]
+        d["tun_sd"] = e["PAIR_TUN_SPOOF_SRC"]
+elif tr == "dc6":
+    d["dc6_ip6"] = e["PAIR_DC6_IPV6"]
+raw = json.dumps(d, separators=(",", ":")).encode("utf-8")
+tok = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+print("dc-pair://" + tok)
+'
+}
+
+print_pair_command() {
+    local pair_link
+    pair_link=$(build_pair_link 2>/dev/null) || return 0
+    [ -n "$pair_link" ] || return 0
+    echo -e "  ${CYAN}${BOLD}Auto-Setup on Foreign (Client) Server:${NC}"
+    echo -e "  ${DIM}Run ONE of these commands on the OTHER server to configure & start the matching Client automatically:${NC}"
+    echo ""
+    echo -e "  ${GREEN}# If dagger is already installed on the other server:${NC}"
+    echo -e "  ${BOLD}dagger --pair '${pair_link}'${NC}"
+    echo ""
+    echo -e "  ${GREEN}# Or on a fresh server (installs + configures in one step):${NC}"
+    echo -e "  ${BOLD}bash <(curl -fsSL https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/setup.sh) --pair '${pair_link}'${NC}"
+    echo ""
+}
+
+install_server_from_test() {
+    local result_file="$1" pick_key="$2"
+    local parsed
+    parsed=$(python3 - "$result_file" "$pick_key" <<'PY'
+import json, shlex, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+item = (doc.get("summary") or {}).get(sys.argv[2])
+if not item:
+    sys.exit(1)
+spec = item.get("spec") or {}
+tr = spec.get("transport", "")
+cf = doc.get("cf") or spec.get("cf") or {}
+vals = {
+    "TEST_ID": spec.get("id", tr),
+    "TEST_LABEL": item.get("label", tr),
+    "TRANSPORT": tr,
+    "QM_PROFILE": "gaming" if tr == "quantum-gaming" else "",
+    "SERVER_PUBLIC_IP": doc.get("server_ip", ""),
+    "PORT": str(doc.get("tunnel_port", 24444)),
+    "TUN_LOCAL_IP": doc.get("server_local_ip", ""),
+    "TUN_PEER_IP": doc.get("client_ip", ""),
+    "TUN_PROFILE": spec.get("tun_profile", "tcp"),
+    "TUN_DCPI": "yes" if spec.get("dcpi") else "no",
+    "DC6_IPV6": doc.get("server_ip6", "::") or "::",
+    "XHTTP_CDN": "true" if spec.get("cf") else "false",
+    "XHTTP_CDN_HOST": cf.get("host", ""),
+    "XHTTP_CDN_PORT": str(cf.get("port", 443)),
+    "XHTTP_CDN_IPS": cf.get("edge_ip", ""),
+    "XHTTP_ORIGIN_PORT": str(cf.get("origin_port", 8443)),
+}
+if vals["TRANSPORT"] == "quantum-gaming":
+    vals["TRANSPORT"] = "quantum"
+for k, v in vals.items():
+    print(f"{k}={shlex.quote(str(v))}")
+PY
+) || error "Could not read selected test winner."
+
+    eval "$parsed"
+    hr "Auto-Setup Server: ${TEST_LABEL}"
+    ensure_launcher server
+    tune_network
+    echo ""
+
+    CHANNEL="offline"; VERSION="v5.0.0"
+    CLIENT_CONN_POOL="6"
+    local def_name="dc-${TEST_ID//[^A-Za-z0-9_-]/-}"
+    ask_service_name "$def_name"
+    ask_pair_profile_id "$def_name"
+    echo ""
+
+    if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
+        PORT="$XHTTP_CDN_PORT"
+    elif [ "$TRANSPORT" != "tun" ]; then
+        ask_num_range PORT "Listen port" "$PORT" 1 65535
+        echo ""
+    fi
+
+    offline_ask_psk server
+    echo ""
+
+    WS_PATH="/ws"
+    HTTP_DOMAIN="www.google.com"
+    HTTP_PATH="/search"
+    QM_MTU="1350"
+    QM_BLOCK="aes"
+    XHTTP_PATH="/api/v2"
+    XHTTP_MODE="auto"
+    XHTTP_INSECURE="true"
+    XHTTP_PEER_IP=""
+    XHTTP_PUBLIC_IP=""
+    XHTTP_CDN_POOL="6"
+    SSL_MODE="self"
+    DOMAIN="${XHTTP_CDN_HOST:-daggerconnect.local}"
+    CERT_FILE=""
+    KEY_FILE=""
+
+    if [ "$TRANSPORT" = "wss" ] || [ "$TRANSPORT" = "https" ] ||
+       { [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" != "true" ]; }; then
+        make_self_signed_cert "$DOMAIN"
+        echo ""
+    fi
+
+    if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
+        XHTTP_INSECURE="false"
+        PORT="$XHTTP_CDN_PORT"
+    fi
+
+    if [ "$TRANSPORT" = "tun" ]; then
+        TUN_ENCAP="ipx"
+        TUN_L4_PORT="$PORT"
+        TUN_LOCAL_ADDR="10.0.0.1"
+        TUN_REMOTE_ADDR="10.0.0.2"
+        TUN_IFACE=""
+        TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
+        TUN_HEARTBEAT_SEC="10"
+        TUN_IDLE_TIMEOUT_SEC="90"
+        TUN_SPOOF_SRC=""
+        TUN_SPOOF_DST=""
+        [ -n "$TUN_LOCAL_IP" ] || TUN_LOCAL_IP="$SERVER_PUBLIC_IP"
+        [ -n "$TUN_PEER_IP" ] || ask_required TUN_PEER_IP "Client real IP"
+    fi
+
+    ask_ports
+    echo ""
+    ask_socks5
+    echo ""
+
+    config_write_begin
+    case "$TRANSPORT" in
+        dc6)     write_server_config_dc6 "$PORT" "$PSK" "$DC6_IPV6" "${PORTS[@]}" ;;
+        nova)    write_server_config_nova "$PORT" "$PSK" "${PORTS[@]}" || return 1 ;;
+        tcp)     write_server_config_tcp     "$PORT" "$PSK" "${PORTS[@]}" ;;
+        ws)      write_server_config_ws      "$PORT" "$PSK" "$WS_PATH" "${PORTS[@]}" ;;
+        wss)     write_server_config_wss     "$PORT" "$PSK" "$WS_PATH" "$CERT_FILE" "$KEY_FILE" "${PORTS[@]}" ;;
+        http)    write_server_config_http    "$PORT" "$PSK" "$HTTP_DOMAIN" "$HTTP_PATH" "${PORTS[@]}" ;;
+        https)   write_server_config_https   "$PORT" "$PSK" "$HTTP_DOMAIN" "$HTTP_PATH" "$CERT_FILE" "$KEY_FILE" "${PORTS[@]}" ;;
+        quantum) write_server_config_quantum "$PORT" "$PSK" "$QM_MTU" "$QM_BLOCK" "${PORTS[@]}" ;;
+        quantum+) write_server_config_quantumplus "$PORT" "$PSK" "${PORTS[@]}" ;;
+        xhttp)   write_server_config_xhttp   "$PORT" "$PSK" "$XHTTP_PATH" "false" "" "" \
+                     "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" "$XHTTP_INSECURE" \
+                     "$XHTTP_CDN_POOL" "$XHTTP_PEER_IP" "${PORTS[@]}" ;;
+        xhttps)  write_server_config_xhttp   "$PORT" "$PSK" "$XHTTP_PATH" "true" "$CERT_FILE" "$KEY_FILE" \
+                     "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" "$XHTTP_INSECURE" \
+                     "$XHTTP_CDN_POOL" "$XHTTP_PEER_IP" "${PORTS[@]}" ;;
+        tun)     write_server_config_tun     "$PORT" "$PSK" "$TUN_LOCAL_IP" "$TUN_PEER_IP" "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR" "$TUN_ENCAP" "$TUN_PROFILE" "$TUN_IFACE" "$TUN_SPOOF_SRC" "$TUN_SPOOF_DST" "$TUN_DCPI" "$TUN_NAME" "$TUN_HEARTBEAT_SEC" "$TUN_IDLE_TIMEOUT_SEC" "${PORTS[@]}" ;;
+    esac
+    config_write_end
+    chmod 0600 "$CONFIG"
+    ok "Config written: ${CONFIG}"
+
+    install_service
+    start_service
+
+    show_install_result Server
+    echo ""
+    echo -e "  Service   : ${BOLD}${SERVICE_NAME}${NC}"
+    echo -e "  Public IP : ${BOLD}${SERVER_PUBLIC_IP}${NC}"
+    echo -e "  Transport : ${BOLD}${TEST_LABEL}${NC}"
+    echo -e "  Port      : ${BOLD}${PORT}${NC}"
+    echo -e "  PSK       : ${BOLD}${PSK}${NC}"
+    show_firewall_note "$PORT"
+    echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
+    echo ""
+    echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
+    echo ""
+    print_pair_command
+}
+
+install_client_from_pair() {
+    local pair_link="$1" parsed
+    hr "Auto-Setup Client from Pair Link"
+    ensure_launcher client
+    tune_network
+    echo ""
+
+    parsed=$(python3 - "$pair_link" <<'PY'
+import base64, json, shlex, sys
+s = sys.argv[1].strip()
+if not s.startswith("dc-pair://"):
+    sys.exit(1)
+b64 = s[len("dc-pair://"):]
+pad = "=" * ((4 - len(b64) % 4) % 4)
+d = json.loads(base64.urlsafe_b64decode(b64 + pad).decode("utf-8"))
+vals = {
+    "LABEL": d["svc"],
+    "PAIR_PROFILE_ID": d["pid"],
+    "TRANSPORT": d["tr"],
+    "SERVER_IP": d["ip"],
+    "SERVER_PORT": str(d["port"]),
+    "PSK": d["psk"],
+    "CLIENT_CONN_POOL": str(d.get("pool", 6)),
+    "WS_PATH": d.get("ws_path", "/ws"),
+    "HTTP_DOMAIN": d.get("http_domain", "www.google.com"),
+    "HTTP_PATH": d.get("http_path", "/search"),
+    "QM_MTU": str(d.get("qm_mtu", 1350)),
+    "QM_BLOCK": d.get("qm_block", "aes"),
+    "QM_PROFILE": d.get("qm_profile", ""),
+    "XHTTP_PATH": d.get("x_path", "/api/v2"),
+    "XHTTP_MODE": d.get("x_mode", "auto"),
+    "XHTTP_CDN": d.get("x_cdn", "false"),
+    "XHTTP_INSECURE": d.get("x_ins", "true"),
+    "XHTTP_CDN_HOST": d.get("x_host", ""),
+    "XHTTP_CDN_PORT": str(d.get("x_cport", 443)),
+    "XHTTP_CDN_IPS": d.get("x_ips", ""),
+    "XHTTP_ORIGIN_PORT": str(d.get("x_oport", 8443)),
+    "XHTTP_PUBLIC_IP": d.get("x_pub", ""),
+    "TUN_ENCAP": d.get("tun_enc", "ipx"),
+    "TUN_PROFILE": d.get("tun_prof", "tcp"),
+    "TUN_L4_PORT": str(d.get("tun_l4", 443)),
+    "TUN_DCPI": d.get("tun_dcpi", "no"),
+    "TUN_PEER_IP": d.get("tun_srv_ip", ""),
+    "TUN_LOCAL_ADDR": d.get("tun_la", "10.0.0.2"),
+    "TUN_REMOTE_ADDR": d.get("tun_ra", "10.0.0.1"),
+    "TUN_HEARTBEAT_SEC": str(d.get("tun_hb", 10)),
+    "TUN_IDLE_TIMEOUT_SEC": str(d.get("tun_idle", 90)),
+    "TUN_SPOOF_SRC": d.get("tun_ss", ""),
+    "TUN_SPOOF_DST": d.get("tun_sd", ""),
+    "DC6_IPV6": d.get("dc6_ip6", ""),
+}
+for k, v in vals.items():
+    print(f"{k}={shlex.quote(str(v))}")
+PY
+) || error "Invalid dc-pair:// link."
+
+    eval "$parsed"
+    validate_label "$LABEL" || error "Invalid service name in pair link."
+    CHANNEL="offline"; VERSION="v5.0.0"; SERVER_PUBLIC_IP=""; CONFIG_FMT="json"
+
+    if [ -f "/etc/systemd/system/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ]; then
+        warn "Service ${LABEL} already exists."
+        ask OVERWRITE "Overwrite ${LABEL}? (y/n)" "n"
+        if [ "$OVERWRITE" != "y" ] && [ "$OVERWRITE" != "Y" ]; then
+            ask_service_name ""
+        else
+            SERVICE_NAME="${LABEL}"
+            SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+            CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.json"
+        fi
+    else
+        SERVICE_NAME="${LABEL}"
+        SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.json"
+    fi
+
+    CERT_FILE=""; KEY_FILE=""
+    if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
+        SERVER_PORT="$XHTTP_ORIGIN_PORT"
+        make_self_signed_cert "${XHTTP_CDN_HOST:-daggerconnect.local}"
+    fi
+
+    if [ "$TRANSPORT" = "tun" ]; then
+        [ -n "$TUN_PEER_IP" ] || TUN_PEER_IP="$SERVER_IP"
+        TUN_LOCAL_IP=$(ip -4 route get "$TUN_PEER_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' | head -1)
+        [ -n "$TUN_LOCAL_IP" ] || TUN_LOCAL_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' | head -1)
+        [ -n "$TUN_LOCAL_IP" ] || ask_required TUN_LOCAL_IP "Client real IP"
+        TUN_IFACE=""
+        TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
+    fi
+
+    info "Service   : ${SERVICE_NAME}"
+    info "Transport : ${TRANSPORT}${QM_PROFILE:+ (${QM_PROFILE})}"
+    info "Server    : ${SERVER_IP}:${SERVER_PORT}"
+    info "Profile   : ${PAIR_PROFILE_ID}"
+    echo ""
+
+    config_write_begin
+    case "$TRANSPORT" in
+        dc6)     write_client_config_dc6 "$SERVER_IP" "$SERVER_PORT" "$PSK" "$DC6_IPV6" ;;
+        nova)    write_client_config_nova "$SERVER_IP" "$SERVER_PORT" "$PSK" || return 1 ;;
+        tcp)     write_client_config_tcp     "$SERVER_IP" "$SERVER_PORT" "$PSK" ;;
+        ws)      write_client_config_ws      "$SERVER_IP" "$SERVER_PORT" "$PSK" "$WS_PATH" ;;
+        wss)     write_client_config_wss     "$SERVER_IP" "$SERVER_PORT" "$PSK" "$WS_PATH" ;;
+        http)    write_client_config_http    "$SERVER_IP" "$SERVER_PORT" "$PSK" "$HTTP_DOMAIN" "$HTTP_PATH" ;;
+        https)   write_client_config_https   "$SERVER_IP" "$SERVER_PORT" "$PSK" "$HTTP_DOMAIN" "$HTTP_PATH" ;;
+        quantum) write_client_config_quantum "$SERVER_IP" "$SERVER_PORT" "$PSK" "$QM_MTU" "$QM_BLOCK" ;;
+        quantum+) write_client_config_quantumplus "$SERVER_IP" "$SERVER_PORT" "$PSK" ;;
+        xhttp)   write_client_config_xhttp   "$SERVER_IP" "$SERVER_PORT" "$PSK" "$XHTTP_PATH" "$XHTTP_MODE" "false" \
+                     "$XHTTP_INSECURE" "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" \
+                     "$XHTTP_ORIGIN_PORT" "$CERT_FILE" "$KEY_FILE" "$XHTTP_PUBLIC_IP" ;;
+        xhttps)  write_client_config_xhttp   "$SERVER_IP" "$SERVER_PORT" "$PSK" "$XHTTP_PATH" "$XHTTP_MODE" "true" \
+                     "$XHTTP_INSECURE" "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" \
+                     "$XHTTP_ORIGIN_PORT" "$CERT_FILE" "$KEY_FILE" "$XHTTP_PUBLIC_IP" ;;
+        tun)     write_client_config_tun     "$SERVER_PORT" "$PSK" "$TUN_LOCAL_IP" "$TUN_PEER_IP" "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR" "$TUN_ENCAP" "$TUN_PROFILE" "$TUN_IFACE" "$TUN_SPOOF_SRC" "$TUN_SPOOF_DST" "$TUN_DCPI" "$TUN_NAME" "$TUN_HEARTBEAT_SEC" "$TUN_IDLE_TIMEOUT_SEC" ;;
+        *)       error "Unsupported transport in pair link: ${TRANSPORT}" ;;
+    esac
+    config_write_end
+    chmod 0600 "$CONFIG"
+    ok "Config written: ${CONFIG}"
+
+    install_service
+    start_service
+
+    show_install_result Client
+    echo ""
+    echo -e "  Service   : ${BOLD}${SERVICE_NAME}${NC}"
+    echo -e "  Transport : ${BOLD}${TRANSPORT}${NC}"
+    echo -e "  Server    : ${BOLD}${SERVER_IP}:${SERVER_PORT}${NC}"
+    echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
+    echo ""
+    echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
+    echo ""
+}
+
 linktest_listen() {
     hr "Tester: Server side (generate Test Link)"
     [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
@@ -3463,18 +3872,63 @@ linktest_listen() {
     SERVER_PUBLIC_IP=""
     ask_server_public_ip
     echo ""
-    local ctrl_port tunnel_port
+    local ctrl_port tunnel_port result_file rc=0
     ask_num_range ctrl_port "Control port (TCP/UDP)" 24443 1 65535
     while true; do
         ask_num_range tunnel_port "Tunnel test port" 24444 1 65535
         [ "$tunnel_port" -ne "$ctrl_port" ] && break
         warn "Tunnel port must differ from Control port."
     done
+    result_file=$(mktemp /var/tmp/dc-test-result.XXXXXX) || error "Cannot create temporary result file."
     python3 "$BUNDLE_DIR/tester.py" server \
         --launcher "$LAUNCHER" \
         --ip "$SERVER_PUBLIC_IP" \
         --ctrl-port "$ctrl_port" \
-        --tunnel-port "$tunnel_port"
+        --tunnel-port "$tunnel_port" \
+        --result-out "$result_file" || rc=$?
+
+    if [ "$rc" -eq 0 ] && [ -s "$result_file" ]; then
+        local choices
+        choices=$(python3 - "$result_file" <<'PY'
+import json, sys
+s = (json.load(open(sys.argv[1], encoding="utf-8")).get("summary") or {})
+best = s.get("best")
+if not best:
+    sys.exit(1)
+seen = set()
+for key, title in (("best", "Recommended Best"), ("fastest", "Highest Speed"), ("gaming", "Best Gaming")):
+    item = s.get(key)
+    if not item:
+        continue
+    lbl = item["label"]
+    if lbl in seen:
+        continue
+    seen.add(lbl)
+    print(f"{key}\t{title}\t{lbl}\t{item['down_mbps']}\t{item['up_mbps']}\t{item['avg_ms']}\t{item['jitter_ms']}")
+PY
+) || choices=""
+        if [ -n "$choices" ]; then
+            echo ""
+            echo -e "  ${CYAN}${BOLD}Setup the winning protocol on THIS server now?${NC}"
+            echo ""
+            local -a pick_keys=()
+            local i=1 key title lbl down up avg jit
+            while IFS=$'\t' read -r key title lbl down up avg jit; do
+                pick_keys+=("$key")
+                printf '    %d) %-17s : %s  (Down %s Mbps | Up %s Mbps | Ping %s ms)\n' "$i" "$title" "$lbl" "$down" "$up" "$avg"
+                i=$((i + 1))
+            done <<< "$choices"
+            echo "    0) Back to menu without installing"
+            echo ""
+            local sel
+            ask sel "Choice" "1"
+            if [[ "$sel" =~ ^[0-9]+$ ]] && [ "$sel" -ge 1 ] && [ "$sel" -le "${#pick_keys[@]}" ]; then
+                install_server_from_test "$result_file" "${pick_keys[$((sel - 1))]}" || true
+            fi
+        fi
+    fi
+    rm -f -- "$result_file"
+    return "$rc"
 }
 
 linktest_probe() {
@@ -3589,6 +4043,12 @@ fi
 show_branding
 [ "$EUID" -ne 0 ] && { echo -e "${RED}[ERR ]${NC}  Run as root: sudo bash install.sh"; exit 1; }
 ensure_runtime_dependencies
+
+if [ "${1:-}" = "--pair" ]; then
+    [ -n "${2:-}" ] || error "Usage: $0 --pair <dc-pair://...>"
+    install_client_from_pair "$2"
+    exit $?
+fi
 
 while true; do
     clear 2>/dev/null || true
