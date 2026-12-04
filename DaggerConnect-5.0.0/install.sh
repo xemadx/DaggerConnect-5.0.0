@@ -2648,17 +2648,17 @@ PY
 }
 
 offline_ask_psk() {
+    if [ "$1" = server ]; then
+        PSK=$(python3 -c 'import secrets; print(secrets.token_hex(32))') || error "Cannot generate PSK."
+        ok "Auto-generated Pair PSK: ${PSK}"
+        info "Keep this key private and use it on the other peer."
+        return 0
+    fi
     while true; do
-        if [ "$1" = server ]; then
-            ask PSK "Pair PSK (blank = generate a private random key)" ""
-            [ -n "$PSK" ] || PSK=$(python3 -c 'import secrets; print(secrets.token_hex(32))') || error "Cannot generate PSK."
-        else
-            ask_required PSK "Private pair PSK from the other peer"
-        fi
+        ask_required PSK "Private pair PSK from the other peer"
         [[ "$PSK" =~ ^[A-Za-z0-9_-]{32,256}$ ]] && break
         warn "Use 32-256 letters, numbers, underscores or hyphens."
     done
-    [ "$1" != server ] || info "Keep this key private and use it on the other peer: ${PSK}"
 }
 
 install_server() {
@@ -2803,7 +2803,7 @@ install_server() {
     echo -e "  Transport : ${BOLD}${TRANSPORT}${NC}"
     echo -e "  Port      : ${BOLD}${PORT}${NC}"
     show_new_transport_summary server
-    echo "  PSK       : saved in config"
+    echo -e "  PSK       : ${BOLD}${PSK}${NC}"
     [ "$TRANSPORT" = "ws"  ] && echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
     if [ "$TRANSPORT" = "wss" ]; then
         echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
@@ -3029,7 +3029,7 @@ install_client() {
         echo -e "  Server    : ${BOLD}${SERVER_IP}:${SERVER_PORT}${NC}"
     fi
     show_new_transport_summary client
-    echo "  PSK       : saved in config"
+    echo -e "  PSK       : ${BOLD}${PSK}${NC}"
     [ "$TRANSPORT" = "ws"  ] && echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
     if [ "$TRANSPORT" = "wss" ]; then
         echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
@@ -3321,6 +3321,7 @@ PY
 }
 
 linktest_pick_pairing() {
+    local role="${1:-client}"
     LT_PSK=""; LT_PROFILE="$LINKTEST_PROFILE_ID"
     local files=() labels=() f m p c i
     while IFS=$'\t' read -r f m p; do
@@ -3329,15 +3330,38 @@ linktest_pick_pairing() {
         labels+=("$(basename "$f" .json)  (${m})")
     done < <(linktest_installed_profiles)
 
-    info "Use the PSK of the tunnel you plan to build, the same on both servers."
+    if [ "$role" = "server" ]; then
+        if [ "${#files[@]}" -gt 0 ]; then
+            info "Choose a test PSK (auto-generate a random key, or reuse an existing config PSK)."
+            echo ""
+            echo "    1) Auto-generate random PSK"
+            for i in "${!labels[@]}"; do
+                printf '    %d) Use the PSK of %s\n' "$((i + 2))" "${labels[$i]}"
+            done
+            echo ""
+            ask c "Choice" "1"
+            if [[ "$c" =~ ^[0-9]{1,3}$ ]] && [ "$c" -ge 2 ] && [ "$c" -le "$(( ${#files[@]} + 1 ))" ]; then
+                f="${files[$((c - 2))]}"
+                LT_PSK=$(linktest_read_field "$f" psk)
+                ok "Using the PSK of ${labels[$((c - 2))]}"
+                return 0
+            fi
+        fi
+        LT_PSK=$(python3 -c 'import secrets; print(secrets.token_hex(16))') || error "Cannot generate test PSK."
+        ok "Auto-generated Test PSK: ${LT_PSK}"
+        info "Enter this exact PSK on the Client side."
+        return 0
+    fi
+
+    info "Enter the exact Test PSK shown on the Server side."
     if [ "${#files[@]}" -gt 0 ]; then
         echo ""
         for i in "${!labels[@]}"; do
             printf '    %d) Use the PSK of %s\n' "$((i + 1))" "${labels[$i]}"
         done
-        printf '    %d) Enter a PSK manually\n' "$(( ${#labels[@]} + 1 ))"
+        printf '    %d) Enter PSK from Server\n' "$(( ${#labels[@]} + 1 ))"
         echo ""
-        ask c "Choice" "1"
+        ask c "Choice" "$(( ${#labels[@]} + 1 ))"
         if [[ "$c" =~ ^[0-9]{1,3}$ ]] && [ "$c" -ge 1 ] && [ "$c" -le "${#files[@]}" ]; then
             f="${files[$((c - 1))]}"
             LT_PSK=$(linktest_read_field "$f" psk)
@@ -3345,13 +3369,7 @@ linktest_pick_pairing() {
             return 0
         fi
     fi
-    printf '%b  ?%b PSK (typing is hidden): ' "$CYAN" "$NC"
-    if ! read -r -s LT_PSK; then
-        printf '\n' >&2
-        exit 130
-    fi
-    printf '\n'
-    [ -n "$LT_PSK" ] || error "The PSK cannot be empty."
+    ask_required LT_PSK "Test PSK (from Server)"
 }
 
 linktest_write_config() {
@@ -3411,12 +3429,14 @@ linktest_run() {
     CHANNEL="${DC_CHANNEL:-release}"; VERSION="${DC_VERSION:-latest}"
     ensure_launcher "$role"
     echo ""
-    linktest_pick_pairing
+    linktest_pick_pairing "$role"
     SERVER_PUBLIC_IP=""
     if [ "$role" = "server" ]; then
         ask_server_public_ip
         echo ""
-        info "On the other server choose Tester > Client and enter this IP: ${SERVER_PUBLIC_IP}"
+        info "On the other server choose Tester > Client and enter:"
+        info "  Server IP : ${SERVER_PUBLIC_IP}"
+        info "  Test PSK  : ${LT_PSK}"
         info "Allow the test ports (TCP and UDP) in this server's firewall while testing."
     fi
     trap linktest_cleanup EXIT

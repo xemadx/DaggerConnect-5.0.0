@@ -4,7 +4,6 @@ set -euo pipefail
 REPO_RAW_BASE="${DAGGER_REPO_BASE:-https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/DaggerConnect-5.0.0}"
 INSTALL_DIR="${DAGGER_BUNDLE_DIR:-/opt/DaggerConnect-5.0.0}"
 FILES=(
-    "SHA256SUMS"
     "install.sh"
     "DaggerConnect"
     "runtime-manifest.json"
@@ -48,13 +47,13 @@ ensure_downloader() {
     command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required."
 }
 
-bundle_valid() {
-    [ -f "$INSTALL_DIR/SHA256SUMS" ] || return 1
-    local f
-    for f in "${FILES[@]}"; do
-        [ -f "$INSTALL_DIR/$f" ] || return 1
-    done
-    (cd "$INSTALL_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1)
+file_matches_manifest() {
+    local file="$1" manifest="$2" expected actual
+    [ -f "$INSTALL_DIR/$file" ] || return 1
+    expected=$(awk -v f="$file" '$2 == f {print tolower($1); exit}' "$manifest")
+    [ -n "$expected" ] || return 1
+    actual=$(sha256sum "$INSTALL_DIR/$file" | awk '{print tolower($1)}')
+    [ "$actual" = "$expected" ]
 }
 
 main() {
@@ -69,29 +68,33 @@ main() {
     mkdir -p "$INSTALL_DIR"
     chmod 700 "$INSTALL_DIR"
 
-    if bundle_valid; then
-        ok "Existing bundle verified in ${INSTALL_DIR}."
-    else
-        local stage
-        stage="$(mktemp -d "${INSTALL_DIR}/.download.XXXXXX")"
-        trap 'rm -rf -- "$stage"' EXIT
+    local stage
+    stage="$(mktemp -d "${INSTALL_DIR}/.download.XXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
 
-        log "Downloading DaggerConnect v5.0.0 bundle into ${INSTALL_DIR}..."
-        local f
+    log "Checking DaggerConnect v5.0.0 bundle..."
+    if download_file "${REPO_RAW_BASE}/SHA256SUMS" "${stage}/SHA256SUMS"; then
+        local f expected actual
         for f in "${FILES[@]}"; do
+            if file_matches_manifest "$f" "${stage}/SHA256SUMS"; then
+                continue
+            fi
             log "Fetching ${f}..."
             download_file "${REPO_RAW_BASE}/${f}" "${stage}/${f}" || fail "Failed to download ${f}"
-        done
-
-        (cd "$stage" && sha256sum -c SHA256SUMS) || fail "Checksum verification failed."
-
-        for f in "${FILES[@]}"; do
+            expected=$(awk -v f="$f" '$2 == f {print tolower($1); exit}' "${stage}/SHA256SUMS")
+            actual=$(sha256sum "${stage}/${f}" | awk '{print tolower($1)}')
+            [ -n "$expected" ] && [ "$actual" = "$expected" ] || fail "Checksum mismatch for ${f}"
             mv -f "${stage}/${f}" "${INSTALL_DIR}/${f}"
         done
-        rm -rf -- "$stage"
-        trap - EXIT
-        ok "Bundle downloaded and verified."
+        mv -f "${stage}/SHA256SUMS" "${INSTALL_DIR}/SHA256SUMS"
+    elif [ ! -f "$INSTALL_DIR/SHA256SUMS" ]; then
+        fail "Failed to download SHA256SUMS"
     fi
+
+    (cd "$INSTALL_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || fail "Checksum verification failed."
+    rm -rf -- "$stage"
+    trap - EXIT
+    ok "Bundle ready in ${INSTALL_DIR}."
 
     chmod 755 "$INSTALL_DIR/install.sh" "$INSTALL_DIR/DaggerConnect"
     chmod 644 "$INSTALL_DIR/runtime-manifest.json" "$INSTALL_DIR/runtime.tar.gz" "$INSTALL_DIR/SHA256SUMS"
