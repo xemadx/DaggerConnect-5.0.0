@@ -3550,7 +3550,7 @@ elif tr == "tun":
     d["tun_prof"] = e["PAIR_TUN_PROFILE"]
     d["tun_l4"] = e["PAIR_TUN_L4_PORT"]
     d["tun_dcpi"] = e["PAIR_TUN_DCPI"]
-    d["tun_srv_ip"] = e["PAIR_TUN_LOCAL_IP"]
+    d["tun_srv_ip"] = e["PAIR_IP"] or e["PAIR_TUN_LOCAL_IP"]
     d["tun_la"] = e["PAIR_TUN_REMOTE_ADDR"]
     d["tun_ra"] = e["PAIR_TUN_LOCAL_ADDR"]
     d["tun_hb"] = int(e["PAIR_TUN_HB"])
@@ -3592,7 +3592,7 @@ if not item:
     sys.exit(1)
 spec = item.get("spec") or {}
 tr = spec.get("transport", "")
-cf = doc.get("cf") or spec.get("cf") or {}
+cf = spec.get("cf") or {}
 vals = {
     "TEST_ID": spec.get("id", tr),
     "TEST_LABEL": item.get("label", tr),

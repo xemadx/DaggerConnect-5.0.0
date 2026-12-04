@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import signal
@@ -436,7 +437,7 @@ class CoreRunner:
     def is_alive(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def wait_ready(self, timeout=2.5):
+    def wait_ready(self, timeout=6.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if not self.is_alive():
@@ -473,6 +474,7 @@ class CoreRunner:
             return ""
         err_lines = [ln for ln in lines if "[FATAL]" in ln or "[ERROR]" in ln]
         chosen = err_lines[-1] if err_lines else lines[-1]
+        chosen = re.sub(r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+", "", chosen)
         return chosen[-max_chars:]
 
     def stop(self):
@@ -572,7 +574,7 @@ class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
-def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, streams=4):
+def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, streams=4, abort_check=None):
     """Connect through the active DaggerCore tunnel and benchmark RTT, jitter, download, upload."""
     # 1. Wait for HELLO -> DAGGER_OK through the tunnel
     deadline = time.monotonic() + connect_timeout
@@ -582,6 +584,10 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
     last_err = "timeout"
 
     while time.monotonic() < deadline:
+        if abort_check is not None:
+            abort_err = abort_check()
+            if abort_err:
+                return {"ok": False, "error": abort_err if isinstance(abort_err, str) else "tunnel core stopped"}
         for host, port in targets:
             try:
                 s = socket.create_connection((host, port), timeout=1.2)
@@ -648,7 +654,7 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
     def run_down(idx):
         try:
             sock = socket.create_connection((host, port), timeout=5.0)
-            sock.settimeout(stream_secs + 4.0)
+            sock.settimeout(max(8.0, stream_secs + 6.0))
             sock.sendall(f"DOWN {stream_secs:.2f}\n".encode("ascii"))
             while True:
                 buf = sock.recv(65536)
@@ -664,7 +670,7 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
     for th in threads:
         th.start()
     for th in threads:
-        th.join(timeout=stream_secs + 6.0)
+        th.join(timeout=max(10.0, stream_secs + 8.0))
     t_down = max(0.2, time.monotonic() - t_down0)
     total_down = sum(down_bytes)
     down_mbps = round((total_down * 8.0) / (t_down * 1_000_000.0), 2)
@@ -676,7 +682,7 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
     def run_up(idx):
         try:
             sock = socket.create_connection((host, port), timeout=5.0)
-            sock.settimeout(stream_secs + 4.0)
+            sock.settimeout(max(8.0, stream_secs + 6.0))
             sock.sendall(b"UP\n")
             frame = struct.pack("!I", len(CHUNK_64K)) + CHUNK_64K
             end_at = time.monotonic() + stream_secs
@@ -702,7 +708,7 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
     for th in threads:
         th.start()
     for th in threads:
-        th.join(timeout=stream_secs + 6.0)
+        th.join(timeout=max(10.0, stream_secs + 8.0))
     t_up = max(0.2, time.monotonic() - t_up0)
     total_up = sum(up_bytes)
     up_mbps = round((total_up * 8.0) / (t_up * 1_000_000.0), 2)
@@ -866,7 +872,7 @@ def run_server_mode(args):
     cert, key = generate_self_signed_cert(workdir)
     done_event = threading.Event()
     lock = threading.Lock()
-    state = {"map_bind": None, "map_target": None, "spec": None, "client_ip": "", "cf_cfg": None}
+    state = {"map_bind": None, "map_target": None, "spec": None, "client_ip": "", "server_local_ip": server_local_ip, "cf_cfg": None}
 
     link_payload = {
         "v": 1,
@@ -928,7 +934,11 @@ def run_server_mode(args):
                     map_bind = pick_free_tcp_port()
                     map_target = data["map_target"]
                     cli_ip = data.get("client_ip") or self.client_address[0]
+                    srv_local = detect_local_ipv4(cli_ip) if cli_ip else server_local_ip
+                    if not srv_local or srv_local == "0.0.0.0":
+                        srv_local = server_local_ip
                     state["client_ip"] = cli_ip
+                    state["server_local_ip"] = srv_local
                     if spec.get("cf"):
                         state["cf_cfg"] = spec["cf"]
                     ctx = {
@@ -936,7 +946,7 @@ def run_server_mode(args):
                         "profile_id": "DC-LINKTEST",
                         "tunnel_port": args.tunnel_port,
                         "server_ip": args.ip,
-                        "server_local_ip": server_local_ip,
+                        "server_local_ip": srv_local,
                         "server_ip6": srv_ip6,
                         "client_ip": cli_ip,
                         "map_bind": map_bind,
@@ -947,7 +957,7 @@ def run_server_mode(args):
                     cfg = build_core_config("server", spec, ctx)
                     cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server starting: {BOLD}{spec['label']}{NC} ...", end="")
                     runner.start(cfg, f"srv-{spec['id']}")
-                    if not runner.wait_ready(timeout=2.5):
+                    if not runner.wait_ready(timeout=6.0):
                         err = runner.read_error_summary() or f"process exited ({runner.proc.returncode if runner.proc else '?'})"
                         runner.stop()
                         cprint(f" {RED}FAIL{NC} ({err})")
@@ -961,17 +971,25 @@ def run_server_mode(args):
                 with lock:
                     if not runner.is_alive():
                         err = runner.read_error_summary() or "server core stopped"
+                        runner.stop()
                         cprint(f" {RED}FAIL{NC} ({err})")
-                        return self._reply(200, {"ok": False, "error": err})
+                        return self._reply(200, {"ok": False, "error": f"server: {err}"})
                     targets = [("127.0.0.1", state["map_bind"])]
                     if state["spec"] and state["spec"]["transport"] == "tun":
                         targets.append(("10.254.254.2", state["map_target"]))
+
+                    def _srv_abort():
+                        if not runner.is_alive():
+                            return f"server: {runner.read_error_summary() or 'server core stopped'}"
+                        return None
+
                     res = probe_tunnel_from_server(
                         targets,
                         connect_timeout=float(data.get("connect_timeout", 10.0)),
                         ping_count=int(data.get("ping_count", 12)),
                         stream_secs=float(data.get("stream_secs", 3.0)),
                         streams=int(data.get("streams", 4)),
+                        abort_check=_srv_abort,
                     )
                     if res.get("ok"):
                         cprint(f" {GREEN}OK{NC} ({res['avg_ms']}ms | D:{res['down_mbps']} U:{res['up_mbps']} Mbps)")
@@ -994,7 +1012,7 @@ def run_server_mode(args):
                 if args.result_out:
                     out_doc = {
                         "server_ip": args.ip,
-                        "server_local_ip": server_local_ip,
+                        "server_local_ip": state.get("server_local_ip") or server_local_ip,
                         "server_ip6": srv_ip6,
                         "client_ip": data.get("client_ip") or state["client_ip"],
                         "tunnel_port": args.tunnel_port,
@@ -1216,7 +1234,7 @@ def run_client_mode(args):
             }
             cfg = build_core_config("client", spec, ctx)
             runner.start(cfg, f"cli-{spec['id']}")
-            if not runner.wait_ready(timeout=2.5):
+            if not runner.wait_ready(timeout=6.0):
                 err = runner.read_error_summary() or "client core exited"
                 runner.stop()
                 cprint(f" {RED}FAIL{NC} (client: {err})")
@@ -1239,10 +1257,15 @@ def run_client_mode(args):
                         "stream_secs": stream_secs,
                         "streams": streams,
                     },
-                    timeout=int(stream_secs * 2 + 30),
+                    timeout=int(stream_secs * 2 + 45),
                 )
             except Exception as exc:
                 probe_res = {"ok": False, "error": f"probe error: {exc}"}
+
+            if not probe_res.get("ok") and not runner.is_alive():
+                cli_err = runner.read_error_summary()
+                if cli_err and "server:" not in str(probe_res.get("error", "")):
+                    probe_res["error"] = f"client: {cli_err}"
 
             runner.stop()
             try:
