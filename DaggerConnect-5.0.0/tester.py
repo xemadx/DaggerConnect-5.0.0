@@ -386,14 +386,28 @@ def cleanup_tun_device(name="dctst0"):
     subprocess.run(["ip", "link", "del", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def resolve_server_public_ip(ip_arg, fallback_ip):
+    for cand in (ip_arg, fallback_ip):
+        if not cand:
+            continue
+        try:
+            addr = ipaddress.ip_address(cand)
+            if addr.version == 4 and not addr.is_loopback and not addr.is_unspecified:
+                return str(addr)
+        except ValueError:
+            pass
+    return ip_arg or fallback_ip
+
+
 class CoreRunner:
-    def __init__(self, launcher, workdir):
+    def __init__(self, launcher, workdir, extra_env=None):
         self.launcher = launcher
         self.workdir = workdir
+        self.extra_env = dict(extra_env or {})
         self.proc = None
         self.log_path = None
 
-    def start(self, config_doc, tag):
+    def start(self, config_doc, tag, extra_env=None):
         self.stop()
         cfg_path = os.path.join(self.workdir, f"{tag}.json")
         self.log_path = os.path.join(self.workdir, f"{tag}.log")
@@ -404,6 +418,12 @@ class CoreRunner:
         env = os.environ.copy()
         env["DC_CHANNEL"] = "offline"
         env["DC_VERSION"] = "v5.0.0"
+        if self.extra_env:
+            env.update(self.extra_env)
+        else:
+            env.pop("DC_SERVER_PUBLIC_IP", None)
+        if extra_env:
+            env.update(extra_env)
         self.proc = subprocess.Popen(
             [self.launcher, "-c", cfg_path],
             stdout=logf,
@@ -416,15 +436,44 @@ class CoreRunner:
     def is_alive(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def read_log_tail(self, max_chars=800):
+    def wait_ready(self, timeout=2.5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self.is_alive():
+                return False
+            tail = self.read_log_tail()
+            if "Ready" in tail or "Connected" in tail:
+                time.sleep(0.25)
+                return self.is_alive()
+            time.sleep(0.1)
+        return self.is_alive()
+
+    def _read_clean_lines(self):
         if not self.log_path or not os.path.exists(self.log_path):
-            return ""
+            return []
         try:
             text = pathlib.Path(self.log_path).read_text(encoding="utf-8", errors="replace")
-            lines = [ln.strip() for ln in text.splitlines() if ln.strip() and "Patched By" not in ln and "t.me/CyberPatcher" not in ln]
-            return " | ".join(lines[-5:])[-max_chars:]
+            return [
+                ln.strip()
+                for ln in text.splitlines()
+                if ln.strip() and "Patched By" not in ln and "t.me/CyberPatcher" not in ln
+            ]
         except Exception:
+            return []
+
+    def read_log_tail(self, max_chars=800):
+        lines = self._read_clean_lines()
+        if not lines:
             return ""
+        return " | ".join(lines[-5:])[-max_chars:]
+
+    def read_error_summary(self, max_chars=300):
+        lines = self._read_clean_lines()
+        if not lines:
+            return ""
+        err_lines = [ln for ln in lines if "[FATAL]" in ln or "[ERROR]" in ln]
+        chosen = err_lines[-1] if err_lines else lines[-1]
+        return chosen[-max_chars:]
 
     def stop(self):
         if self.proc is not None:
@@ -807,9 +856,10 @@ def print_scoreboard(results):
 def run_server_mode(args):
     workdir = tempfile.mkdtemp(prefix="dc-test-srv-")
     os.chmod(workdir, 0o700)
-    runner = CoreRunner(args.launcher, workdir)
     udp_stop = threading.Event()
     server_local_ip = detect_local_ipv4("1.1.1.1")
+    server_pub_ip = resolve_server_public_ip(args.ip, server_local_ip)
+    runner = CoreRunner(args.launcher, workdir, extra_env={"DC_SERVER_PUBLIC_IP": server_pub_ip})
     srv_ip6 = detect_global_ipv6()
     psk = secrets.token_hex(32)
     token = secrets.token_hex(12)
@@ -897,9 +947,9 @@ def run_server_mode(args):
                     cfg = build_core_config("server", spec, ctx)
                     cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server starting: {BOLD}{spec['label']}{NC} ...", end="")
                     runner.start(cfg, f"srv-{spec['id']}")
-                    time.sleep(1.1)
-                    if not runner.is_alive():
-                        err = runner.read_log_tail() or f"process exited ({runner.proc.returncode if runner.proc else '?'})"
+                    if not runner.wait_ready(timeout=2.5):
+                        err = runner.read_error_summary() or f"process exited ({runner.proc.returncode if runner.proc else '?'})"
+                        runner.stop()
                         cprint(f" {RED}FAIL{NC} ({err})")
                         return self._reply(200, {"ok": False, "error": err})
                     state["map_bind"] = map_bind
@@ -910,7 +960,7 @@ def run_server_mode(args):
             if self.path == "/probe_tunnel":
                 with lock:
                     if not runner.is_alive():
-                        err = runner.read_log_tail() or "server core stopped"
+                        err = runner.read_error_summary() or "server core stopped"
                         cprint(f" {RED}FAIL{NC} ({err})")
                         return self._reply(200, {"ok": False, "error": err})
                     targets = [("127.0.0.1", state["map_bind"])]
@@ -1166,10 +1216,9 @@ def run_client_mode(args):
             }
             cfg = build_core_config("client", spec, ctx)
             runner.start(cfg, f"cli-{spec['id']}")
-            time.sleep(1.1)
-
-            if not runner.is_alive():
-                err = runner.read_log_tail() or "client core exited"
+            if not runner.wait_ready(timeout=2.5):
+                err = runner.read_error_summary() or "client core exited"
+                runner.stop()
                 cprint(f" {RED}FAIL{NC} (client: {err})")
                 results.append({"label": label, "ok": False, "error": f"client: {err}"})
                 try:
