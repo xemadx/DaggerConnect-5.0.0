@@ -5,6 +5,7 @@ REPO_RAW_BASE="${DAGGER_REPO_BASE:-https://raw.githubusercontent.com/xemadx/Dagg
 INSTALL_DIR="${DAGGER_BUNDLE_DIR:-/opt/DaggerConnect-5.0.0}"
 FILES=(
     "install.sh"
+    "tester.py"
     "DaggerConnect"
     "runtime-manifest.json"
     "runtime.tar.gz"
@@ -96,7 +97,7 @@ main() {
     trap - EXIT
     ok "Bundle ready in ${INSTALL_DIR}."
 
-    chmod 755 "$INSTALL_DIR/install.sh" "$INSTALL_DIR/DaggerConnect"
+    chmod 755 "$INSTALL_DIR/install.sh" "$INSTALL_DIR/tester.py" "$INSTALL_DIR/DaggerConnect"
     chmod 644 "$INSTALL_DIR/runtime-manifest.json" "$INSTALL_DIR/runtime.tar.gz" "$INSTALL_DIR/SHA256SUMS"
 
     mkdir -p /usr/local/bin

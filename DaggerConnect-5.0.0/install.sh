@@ -3456,49 +3456,80 @@ linktest_run() {
 }
 
 linktest_listen() {
-    hr "Tester: Server side (waiting for the Client)"
-    linktest_run server
+    hr "Tester: Server side (generate Test Link)"
+    [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
+    ensure_launcher server
+    install_openssl
+    SERVER_PUBLIC_IP=""
+    ask_server_public_ip
+    echo ""
+    local ctrl_port tunnel_port
+    ask_num_range ctrl_port "Control port (TCP/UDP)" 24443 1 65535
+    while true; do
+        ask_num_range tunnel_port "Tunnel test port" 24444 1 65535
+        [ "$tunnel_port" -ne "$ctrl_port" ] && break
+        warn "Tunnel port must differ from Control port."
+    done
+    python3 "$BUNDLE_DIR/tester.py" server \
+        --launcher "$LAUNCHER" \
+        --ip "$SERVER_PUBLIC_IP" \
+        --ctrl-port "$ctrl_port" \
+        --tunnel-port "$tunnel_port"
 }
 
 linktest_probe() {
-    local peer="$1" quick="${2:-}"
-    hr "Tester: Client side (testing the path to ${peer})"
-    linktest_run client "$peer" "$quick"
-    local rc=$?
-    if [ "$rc" -eq 0 ]; then
-        echo ""
-        info "To use the result: run Install Server and Install Client and choose the transport"
-        info "under RECOMMENDED on BOTH servers (same transport and profile on each)."
+    local link="$1" mode="$2" cf_domain="${3:-}" cf_port="${4:-443}" cf_edge="${5:-}" cf_origin="${6:-8443}"
+    hr "Tester: Client side (real end-to-end benchmark)"
+    [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
+    ensure_launcher client
+    install_openssl
+    local -a args=(client --launcher "$LAUNCHER" --link "$link" --mode "$mode")
+    if [ -n "$cf_domain" ] && [ -n "$cf_edge" ]; then
+        args+=(--cf-domain "$cf_domain" --cf-port "$cf_port" --cf-edge-ip "$cf_edge" --cf-origin-port "$cf_origin")
     fi
-    return "$rc"
+    python3 "$BUNDLE_DIR/tester.py" "${args[@]}"
 }
 
 linktest_menu() {
     hr "Tester"
-    info "Find out which tunnel works best between two of YOUR servers."
-    info "Run the Server side first, then the Client side on the other server."
-    info "Both sides use the PSK and profile ID of the tunnel you plan to build."
+    info "Real end-to-end test of ALL DaggerConnect transports between two servers."
+    info "Run Server on the first server to generate a Test Link, then paste it on Client."
     echo ""
-    echo "    1) Server   (this server waits for the test; its IP is detected)"
-    echo "    2) Client   (this server runs the test against the Server)"
+    echo "    1) Server   (generate a Test Link and wait for Client)"
+    echo "    2) Client   (paste the Test Link and test all protocols)"
     echo "    0) Back"
     echo ""
-    local c peer mode
+    local c link mode_choice mode cf_choice cf_domain cf_port cf_edge cf_origin
     ask c "Choice" ""
     case "$c" in
         1) linktest_listen ;;
         2)
+            echo ""
             while true; do
-                ask_required peer "Server public IPv4 (the server running the Server side)"
-                validate_ip "$peer" && break
-                warn "Enter an IPv4 address such as 203.0.113.10."
+                ask_required link "Paste Test Link (dc-test://...)"
+                [[ "$link" == dc-test://* ]] && break
+                warn "Invalid link. Copy the full dc-test://... link from the Server."
             done
             echo ""
-            echo "    1) Quick test  (about 1 minute)"
-            echo "    2) Full test   (about 2-3 minutes, more accurate speeds)"
+            echo "    1) Full test   (all protocols + real download/upload speed, ~2-3 min)"
+            echo "    2) Quick test  (all protocols, faster benchmark, ~1 min)"
             echo ""
-            ask mode "Choice" "2"
-            if [ "$mode" = "1" ]; then linktest_probe "$peer" quick; else linktest_probe "$peer"; fi ;;
+            ask mode_choice "Choice" "1"
+            if [ "$mode_choice" = "2" ]; then mode="quick"; else mode="full"; fi
+            echo ""
+            cf_domain="" cf_port="443" cf_edge="" cf_origin="8443"
+            ask cf_choice "Also test xhttps via Cloudflare CDN? (y/n)" "n"
+            if [ "$cf_choice" = "y" ] || [ "$cf_choice" = "Y" ]; then
+                ask_required cf_domain "Cloudflare-proxied domain (pointing to THIS client)"
+                ask_num_range cf_port "Cloudflare HTTPS port" 443 1 65535
+                while true; do
+                    ask_required cf_edge "Cloudflare Edge IPv4"
+                    validate_ip "$cf_edge" && break
+                    warn "Enter a valid IPv4 address."
+                done
+                ask_num_range cf_origin "Origin listen port on THIS server" 8443 1 65535
+            fi
+            linktest_probe "$link" "$mode" "$cf_domain" "$cf_port" "$cf_edge" "$cf_origin" ;;
         0|"") return 0 ;;
         *) warn "Invalid choice: ${c}" ;;
     esac
