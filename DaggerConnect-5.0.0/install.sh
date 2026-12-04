@@ -21,6 +21,9 @@ if [ ! -t 1 ] || [ "${TERM:-dumb}" = dumb ] || [ -n "${NO_COLOR+x}" ]; then
 fi
 
 LAUNCHER="/usr/local/bin/DaggerLauncher"
+PAQET_BIN="/usr/local/bin/quantom-paqet-x"
+OFFLINE_PAQET_SHA256="edb5d928443b3d47e5c7c86ae394dbac117826e7ddb7c27355fbd2cdd9ee1791"
+PAQET_RAW_URL="${DAGGER_REPO_BASE:-https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/DaggerConnect-5.0.0}/quantom-paqet-x"
 TRANSPORT_MIN_VERSION="v5.0.0"
 LAUNCHER_LATEST_URL="https://github.com/itsFLoKi/daggerConnect/releases/latest/download/DaggerLauncher"
 CONFIG_DIR="/etc/DaggerConnect"
@@ -49,6 +52,15 @@ SSL_MODE=""
 DOMAIN=""
 CERT_FILE=""
 KEY_FILE=""
+PAQET_IFACE=""
+PAQET_LOCAL_IP=""
+PAQET_GW_IP=""
+PAQET_ROUTER_MAC=""
+PAQET_PEER_IP=""
+PAQET_MODE="fast"
+PAQET_BLOCK="aes-128-gcm"
+PAQET_MTU="1350"
+PAQET_CONN="6"
 
 show_patch_notice() {
     info "Patched By @CyberPatcher"
@@ -319,7 +331,7 @@ ask_transport() {
     echo -e "  ${BOLD}Transport${NC}"
     local index=1 name
     QM_PROFILE=""
-    for name in tcp ws wss http https quantum quantum+ tun xhttp xhttps dc6 quantum-gaming nova; do
+    for name in tcp ws wss http https quantum quantum+ tun xhttp xhttps dc6 quantum-gaming nova quantom-paqet-x; do
         printf '   %2d) %s
 ' "$index" "$name"
         index=$((index + 1))
@@ -344,7 +356,11 @@ ask_transport() {
                 info "Quantum Gaming is Quantum with quantum.profile=gaming. Use it on BOTH endpoints."
                 break ;;
             13|nova) TRANSPORT="nova"; break ;;
-            *) warn "Please enter 1-13 or transport name." ;;
+            14|quantom-paqet-x|paqet-x|paqet)
+                TRANSPORT="quantom-paqet-x"
+                info "quantom-paqet-x uses raw TCP/KCP packets (auto-detects interface, local IP, gateway MAC, and applies iptables rules)."
+                break ;;
+            *) warn "Please enter 1-14 or transport name." ;;
         esac
     done
     case "$TRANSPORT" in
@@ -355,6 +371,14 @@ ask_transport() {
 
 select_transport_release() {
     CHANNEL="offline"; VERSION="v5.0.0"
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        if [ -x "$PAQET_BIN" ]; then
+            VERSION=$("$PAQET_BIN" version 2>/dev/null | awk '/^Version:/ {print $2; exit}')
+        fi
+        VERSION="${VERSION:-latest}"
+        info "quantom-paqet-x (${VERSION}): raw-packet KCP tunnel; use matching key/mode/cipher/MTU on BOTH peers."
+        return 0
+    fi
     local min="$TRANSPORT_MIN_VERSION"
     case "$TRANSPORT" in
         nova|quantum|quantum+) info "${TRANSPORT}: the same version (${min}+) is needed on BOTH endpoints." ;;
@@ -472,6 +496,8 @@ show_firewall_note() {
             echo -e "  ${DIM}Client side: TCP ${lane} in is optional; the lanes pick whichever side opens them faster.${NC}" ;;
         tun)
             echo -e "  ${YELLOW}Firewall: TCP $(lane_tcp_port "${TUN_L4_PORT:-443}") (lane; the raw wire needs no port).${NC}" ;;
+        quantom-paqet-x)
+            echo -e "  ${YELLOW}Firewall: TCP ${port} (raw/mangle iptables NOTRACK & RST-DROP rules applied automatically by systemd).${NC}" ;;
     esac
 }
 
@@ -852,6 +878,36 @@ ensure_launcher() {
     ok "Offline core ready: ${LAUNCHER}"
 }
 
+ensure_paqet_binary() {
+    local src="$BUNDLE_DIR/quantom-paqet-x" tmp actual
+    if [ ! -f "$src" ]; then
+        info "Fetching quantom-paqet-x binary..."
+        tmp=$(mktemp "${BUNDLE_DIR}/.paqet.XXXXXX" 2>/dev/null || mktemp "/tmp/.paqet.XXXXXX") || error "Cannot create temp file."
+        if command -v curl >/dev/null 2>&1; then
+            curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --connect-timeout 15 -o "$tmp" "$PAQET_RAW_URL" || { rm -f "$tmp"; error "Failed to download quantom-paqet-x binary."; }
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -O "$tmp" "$PAQET_RAW_URL" || { rm -f "$tmp"; error "Failed to download quantom-paqet-x binary."; }
+        else
+            rm -f "$tmp"
+            error "curl or wget is required to fetch quantom-paqet-x."
+        fi
+        chmod 755 "$tmp"
+        mv -f "$tmp" "$src" || error "Cannot save quantom-paqet-x into ${BUNDLE_DIR}."
+    fi
+    if [ -n "$OFFLINE_PAQET_SHA256" ]; then
+        actual=$(sha256sum "$src" | awk '{print tolower($1)}')
+        [ "$actual" = "$OFFLINE_PAQET_SHA256" ] || error "quantom-paqet-x checksum mismatch."
+    fi
+    mkdir -p "$(dirname "$PAQET_BIN")" || error "Cannot create $(dirname "$PAQET_BIN")."
+    if [ ! -x "$PAQET_BIN" ] || ! cmp -s "$src" "$PAQET_BIN"; then
+        if [ -e "$PAQET_BIN" ]; then
+            cp -p "$PAQET_BIN" "${PAQET_BIN}.backup-$(date -u +%Y%m%dT%H%M%S)-$$" 2>/dev/null || true
+        fi
+        install -m 755 "$src" "${PAQET_BIN}.new" && mv -f "${PAQET_BIN}.new" "$PAQET_BIN" || error "Cannot install ${PAQET_BIN}."
+    fi
+    ok "quantom-paqet-x ready: ${PAQET_BIN}"
+}
+
 update_launcher() {
     hr "Install bundled offline core"
     echo ""
@@ -861,6 +917,9 @@ update_launcher() {
         error "Bundled installation failed. ${LAUNCHER} was left untouched."
     fi
     ok "DaggerLauncher updated : ${LAUNCHER}"
+    if [ -f "$BUNDLE_DIR/quantom-paqet-x" ] || [ -x "$PAQET_BIN" ]; then
+        ensure_paqet_binary
+    fi
 
     mapfile -t SERVICES < <(list_services)
     local running=()
@@ -970,6 +1029,11 @@ ask_channel_manual() {
 switch_channel() {
     hr "Offline build v5.0.0"
     info "Pinned standalone build; upgrade both peers using a new reviewed bundle."
+    if [ -x "$PAQET_BIN" ]; then
+        local pqv
+        pqv=$("$PAQET_BIN" version 2>/dev/null | awk '/^Version:/ {print $2; exit}')
+        [ -n "$pqv" ] && info "quantom-paqet-x : ${pqv} (${PAQET_BIN})"
+    fi
 }
 
 ask_ports() {
@@ -1203,6 +1267,340 @@ ask_tun_liveness() {
     local default_idle=90
     [ "$default_idle" -lt "$min_idle" ] && default_idle=$min_idle
     ask_num_range TUN_IDLE_TIMEOUT_SEC "Peer silence before confirmation (sec)" "$default_idle" "$min_idle" 3600
+}
+
+validate_mac() {
+    [[ "$1" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]] && [[ "${1,,}" != "00:00:00:00:00:00" ]]
+}
+
+detect_paqet_network() {
+    local target_ip="${1:-1.1.1.1}" parsed
+    PAQET_IFACE=""
+    PAQET_LOCAL_IP=""
+    PAQET_GW_IP=""
+    PAQET_ROUTER_MAC=""
+    parsed=$(python3 - "$target_ip" <<'PY'
+import re, shlex, shutil, socket, subprocess, sys
+
+target = sys.argv[1] or "1.1.1.1"
+mac_re = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+iface = local_ip = gw_ip = mac = ""
+
+for probe in (target, "1.1.1.1"):
+    try:
+        out = subprocess.check_output(["ip", "-4", "route", "get", probe], stderr=subprocess.DEVNULL, text=True, timeout=3)
+        toks = out.split()
+        if "dev" in toks and toks.index("dev") + 1 < len(toks):
+            iface = toks[toks.index("dev") + 1]
+        if "src" in toks and toks.index("src") + 1 < len(toks):
+            local_ip = toks[toks.index("src") + 1]
+        if "via" in toks and toks.index("via") + 1 < len(toks):
+            gw_ip = toks[toks.index("via") + 1]
+        if iface:
+            break
+    except Exception:
+        pass
+
+if iface and not local_ip:
+    try:
+        out = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"], stderr=subprocess.DEVNULL, text=True, timeout=3)
+        m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", out)
+        if m:
+            local_ip = m.group(1)
+    except Exception:
+        pass
+
+def read_neigh(ip_addr):
+    if not ip_addr or not iface:
+        return ""
+    try:
+        out = subprocess.check_output(["ip", "-4", "neigh", "show", ip_addr, "dev", iface], stderr=subprocess.DEVNULL, text=True, timeout=3)
+        for ln in out.splitlines():
+            low = ln.lower()
+            if "failed" in low or "incomplete" in low:
+                continue
+            m = re.search(r"\blladdr\s+([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\b", ln)
+            if m and m.group(1).lower() != "00:00:00:00:00:00":
+                return m.group(1).lower()
+    except Exception:
+        pass
+    try:
+        with open("/proc/net/arp", encoding="utf-8") as f:
+            for ln in f.read().splitlines()[1:]:
+                cols = ln.split()
+                if len(cols) >= 6 and cols[0] == ip_addr and cols[5] == iface:
+                    cand = cols[3].lower()
+                    if mac_re.match(cand) and cand != "00:00:00:00:00:00":
+                        return cand
+    except OSError:
+        pass
+    return ""
+
+def trigger_arp(ip_addr):
+    if not ip_addr:
+        return
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.2)
+            s.sendto(b"\x00", (ip_addr, 53))
+    except Exception:
+        pass
+    if shutil.which("ping"):
+        try:
+            subprocess.run(["ping", "-c", "1", "-W", "1", ip_addr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        except Exception:
+            pass
+    if shutil.which("arping") and iface:
+        try:
+            subprocess.run(["arping", "-c", "1", "-w", "1", "-I", iface, ip_addr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        except Exception:
+            pass
+
+arp_ip = gw_ip or target
+mac = read_neigh(arp_ip)
+if not mac and arp_ip:
+    trigger_arp(arp_ip)
+    mac = read_neigh(arp_ip)
+if not mac and gw_ip and target and target != gw_ip:
+    trigger_arp(target)
+    mac = read_neigh(target)
+
+print(f"PAQET_IFACE={shlex.quote(iface)}")
+print(f"PAQET_LOCAL_IP={shlex.quote(local_ip)}")
+print(f"PAQET_GW_IP={shlex.quote(gw_ip)}")
+print(f"PAQET_ROUTER_MAC={shlex.quote(mac)}")
+PY
+) || true
+    eval "$parsed"
+}
+
+ask_paqet_network() {
+    local side="$1" target_ip="${2:-1.1.1.1}"
+    detect_paqet_network "$target_ip"
+    echo ""
+    echo -e "  ${BOLD}Auto-detected Network (quantom-paqet-x)${NC}"
+    info "Interface   : ${PAQET_IFACE:-not found}"
+    info "Local IP    : ${PAQET_LOCAL_IP:-not found}"
+    info "Gateway IP  : ${PAQET_GW_IP:-on-link}"
+    info "Gateway MAC : ${PAQET_ROUTER_MAC:-not found}"
+    echo ""
+
+    local use_auto="n"
+    if [ -n "$PAQET_IFACE" ] && ip link show dev "$PAQET_IFACE" >/dev/null 2>&1 && \
+       validate_ip "$PAQET_LOCAL_IP" && validate_mac "$PAQET_ROUTER_MAC"; then
+        ask use_auto "Use auto-detected network settings? (y/n)" "y"
+    else
+        warn "Some network details could not be auto-detected; please verify below."
+    fi
+
+    if [ "$use_auto" != "y" ] && [ "$use_auto" != "Y" ]; then
+        while true; do
+            ask PAQET_IFACE "Network interface (e.g. eth0, ens3)" "$PAQET_IFACE"
+            if [ -n "$PAQET_IFACE" ] && [ "${#PAQET_IFACE}" -le 15 ] && ip link show dev "$PAQET_IFACE" >/dev/null 2>&1; then
+                break
+            fi
+            warn "Interface not found or exceeds 15 characters."
+        done
+        while true; do
+            ask PAQET_LOCAL_IP "Local IPv4 on ${PAQET_IFACE}" "$PAQET_LOCAL_IP"
+            validate_ip "$PAQET_LOCAL_IP" && break
+            warn "Enter a valid IPv4 address."
+        done
+        while true; do
+            ask PAQET_ROUTER_MAC "Gateway/router MAC (aa:bb:cc:dd:ee:ff)" "$PAQET_ROUTER_MAC"
+            validate_mac "$PAQET_ROUTER_MAC" && break
+            warn "Enter a valid non-zero MAC address (aa:bb:cc:dd:ee:ff)."
+        done
+    fi
+}
+
+ask_paqet_settings() {
+    local side="$1" choice
+    echo ""
+    echo -e "  ${BOLD}quantom-paqet-x KCP Settings${NC}"
+    echo "    1) normal  (conservative)"
+    echo "    2) fast    (balanced, recommended)"
+    echo "    3) fast2   (aggressive / lower latency)"
+    echo "    4) fast3   (most aggressive / lowest latency)"
+    echo ""
+    while true; do
+        ask choice "KCP mode (match both ends)" "2"
+        case "$choice" in
+            1|normal) PAQET_MODE="normal"; break ;;
+            2|fast)   PAQET_MODE="fast";   break ;;
+            3|fast2)  PAQET_MODE="fast2";  break ;;
+            4|fast3)  PAQET_MODE="fast3";  break ;;
+            *) warn "Choose 1-4." ;;
+        esac
+    done
+
+    echo ""
+    echo "    1) aes-128-gcm (recommended)"
+    echo "    2) aes"
+    echo "    3) aes-128"
+    echo "    4) salsa20"
+    echo "    5) none"
+    echo "    6) null"
+    echo ""
+    while true; do
+        ask choice "Encryption cipher (match both ends)" "1"
+        case "$choice" in
+            1|aes-128-gcm) PAQET_BLOCK="aes-128-gcm"; break ;;
+            2|aes)         PAQET_BLOCK="aes";         break ;;
+            3|aes-128)     PAQET_BLOCK="aes-128";     break ;;
+            4|salsa20)     PAQET_BLOCK="salsa20";     break ;;
+            5|none)        PAQET_BLOCK="none";        break ;;
+            6|null)        PAQET_BLOCK="null";        break ;;
+            *) warn "Choose 1-6." ;;
+        esac
+    done
+
+    ask_num_range PAQET_MTU "KCP MTU (50-1500, match both ends)" 1350 50 1500
+    if [ "$side" = "server" ]; then
+        ask_num_range PAQET_CONN "KCP connections (1-64)" 6 1 64
+    else
+        PAQET_CONN="1"
+    fi
+}
+
+write_server_config_quantom_paqet_x() {
+    local peer_ip="$1" peer_port="$2" psk="$3" iface="$4" local_ip="$5" router_mac="$6"
+    local mode="$7" block="$8" mtu="$9" conn="${10}"
+    shift 10
+    local ports_json
+    ports_json=$(build_ports_json "$@") || error "Invalid port mapping; config unchanged."
+    mkdir -p "$CONFIG_DIR"
+    PQ_CFG="$CONFIG" \
+    PQ_PID="${PAIR_PROFILE_ID:-default}" \
+    PQ_PEER="${peer_ip}:${peer_port}" \
+    PQ_PSK="$psk" \
+    PQ_IFACE="$iface" \
+    PQ_LOCAL_IP="$local_ip" \
+    PQ_MAC="$router_mac" \
+    PQ_MODE="$mode" \
+    PQ_BLOCK="$block" \
+    PQ_MTU="$mtu" \
+    PQ_CONN="$conn" \
+    PQ_SOCKS5="$SOCKS5_ENABLED" \
+    PQ_SOCKS5_BIND="$SOCKS5_BIND" \
+    PQ_MAPS="[$ports_json]" \
+    python3 - <<'PY'
+import json, os
+
+e = os.environ
+maps = json.loads(e["PQ_MAPS"])
+forwards = []
+for m in maps:
+    proto = m["type"]
+    protos = ("tcp", "udp") if proto == "both" else (proto,)
+    for p in protos:
+        forwards.append({"listen": m["bind"], "target": m["target"], "protocol": p})
+
+lines = [
+    f'# DaggerConnect quantom-paqet-x | profile_id: {e["PQ_PID"]}',
+    'role: "client"',
+    'log:',
+    '  level: "info"',
+]
+if e["PQ_SOCKS5"] == "true" and e["PQ_SOCKS5_BIND"]:
+    lines += [
+        'socks5:',
+        f'  - listen: {json.dumps(e["PQ_SOCKS5_BIND"])}',
+    ]
+if forwards:
+    lines.append('forward:')
+    for f in forwards:
+        lines += [
+            f'  - listen: {json.dumps(f["listen"])}',
+            f'    target: {json.dumps(f["target"])}',
+            f'    protocol: {json.dumps(f["protocol"])}',
+        ]
+lines += [
+    'network:',
+    f'  interface: {json.dumps(e["PQ_IFACE"])}',
+    '  ipv4:',
+    f'    addr: {json.dumps(e["PQ_LOCAL_IP"] + ":0")}',
+    f'    router_mac: {json.dumps(e["PQ_MAC"])}',
+    '  tcp:',
+    '    local_flag: ["PA"]',
+    '    remote_flag: ["PA"]',
+    '  pcap:',
+    '    sockbuf: 4194304',
+    'server:',
+    f'  addr: {json.dumps(e["PQ_PEER"])}',
+    'transport:',
+    '  protocol: "kcp"',
+    f'  conn: {int(e["PQ_CONN"])}',
+    '  kcp:',
+    f'    mode: {json.dumps(e["PQ_MODE"])}',
+    f'    mtu: {int(e["PQ_MTU"])}',
+    '    rcvwnd: 1024',
+    '    sndwnd: 512',
+    f'    block: {json.dumps(e["PQ_BLOCK"])}',
+    f'    key: {json.dumps(e["PQ_PSK"])}',
+    '    smuxbuf: 4194304',
+    '    streambuf: 2097152',
+    '    smuxkalive: 2',
+    '    smuxktimeout: 8',
+]
+with open(e["PQ_CFG"], "w", encoding="utf-8") as out:
+    out.write("\n".join(lines) + "\n")
+PY
+}
+
+write_client_config_quantom_paqet_x() {
+    local listen_port="$1" psk="$2" iface="$3" local_ip="$4" router_mac="$5"
+    local mode="$6" block="$7" mtu="$8"
+    mkdir -p "$CONFIG_DIR"
+    PQ_CFG="$CONFIG" \
+    PQ_PID="${PAIR_PROFILE_ID:-default}" \
+    PQ_PORT="$listen_port" \
+    PQ_PSK="$psk" \
+    PQ_IFACE="$iface" \
+    PQ_LOCAL_IP="$local_ip" \
+    PQ_MAC="$router_mac" \
+    PQ_MODE="$mode" \
+    PQ_BLOCK="$block" \
+    PQ_MTU="$mtu" \
+    python3 - <<'PY'
+import json, os
+
+e = os.environ
+port = int(e["PQ_PORT"])
+lines = [
+    f'# DaggerConnect quantom-paqet-x | profile_id: {e["PQ_PID"]}',
+    'role: "server"',
+    'log:',
+    '  level: "info"',
+    'listen:',
+    f'  addr: ":{port}"',
+    'network:',
+    f'  interface: {json.dumps(e["PQ_IFACE"])}',
+    '  ipv4:',
+    f'    addr: {json.dumps(e["PQ_LOCAL_IP"] + ":" + str(port))}',
+    f'    router_mac: {json.dumps(e["PQ_MAC"])}',
+    '  tcp:',
+    '    local_flag: ["PA"]',
+    '  pcap:',
+    '    sockbuf: 8388608',
+    'transport:',
+    '  protocol: "kcp"',
+    '  conn: 1',
+    '  kcp:',
+    f'    mode: {json.dumps(e["PQ_MODE"])}',
+    f'    mtu: {int(e["PQ_MTU"])}',
+    '    rcvwnd: 1024',
+    '    sndwnd: 1024',
+    f'    block: {json.dumps(e["PQ_BLOCK"])}',
+    f'    key: {json.dumps(e["PQ_PSK"])}',
+    '    smuxbuf: 4194304',
+    '    streambuf: 2097152',
+    '    smuxkalive: 2',
+    '    smuxktimeout: 8',
+]
+with open(e["PQ_CFG"], "w", encoding="utf-8") as out:
+    out.write("\n".join(lines) + "\n")
+PY
 }
 
 build_socks5_json() {
@@ -2517,15 +2915,107 @@ config_write_end() {
 }
 
 install_service() {
-    if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$CONFIG" >/dev/null 2>&1; then
-        if [ -f "${CONFIG}.prev" ]; then
-            mv -f "${CONFIG}.prev" "$CONFIG"
-        else
-            rm -f "$CONFIG"
+    if [ "$CONFIG_FMT" = "yaml" ]; then
+        if ! python3 - "$CONFIG" <<'PY' >/dev/null 2>&1
+import os, sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+assert txt.strip() and "\t" not in txt
+assert "role:" in txt and "network:" in txt and "transport:" in txt
+PY
+        then
+            if [ -f "${CONFIG}.prev" ]; then
+                mv -f "${CONFIG}.prev" "$CONFIG"
+            else
+                rm -f "$CONFIG"
+            fi
+            error "Invalid YAML configuration; service and config unchanged."
         fi
-        error "Invalid JSON configuration; service and config unchanged. Check quoted input values."
+    else
+        if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$CONFIG" >/dev/null 2>&1; then
+            if [ -f "${CONFIG}.prev" ]; then
+                mv -f "${CONFIG}.prev" "$CONFIG"
+            else
+                rm -f "$CONFIG"
+            fi
+            error "Invalid JSON configuration; service and config unchanged. Check quoted input values."
+        fi
     fi
     rm -f "${CONFIG}.prev"
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        local pq_meta pq_role pq_port pq_peer
+        pq_meta=$(python3 - "$CONFIG" <<'PY'
+import re, shlex, sys
+txt = open(sys.argv[1], encoding="utf-8").read()
+role = ""
+m = re.search(r'(?m)^role:\s*"?([a-z]+)"?', txt)
+if m:
+    role = m.group(1)
+port = ""
+peer = ""
+if role == "server":
+    m = re.search(r'(?ms)^listen:\s*\n\s*addr:\s*"?:([0-9]+)"?', txt)
+    if m:
+        port = m.group(1)
+else:
+    m = re.search(r'(?ms)^server:\s*\n\s*addr:\s*"?([0-9.]+):([0-9]+)"?', txt)
+    if m:
+        peer, port = m.group(1), m.group(2)
+print(f"pq_role={shlex.quote(role)}")
+print(f"pq_port={shlex.quote(port)}")
+print(f"pq_peer={shlex.quote(peer)}")
+PY
+) || error "Cannot parse quantom-paqet-x config."
+        eval "$pq_meta"
+        local pre_cmds="" post_cmd=""
+        if [ "$pq_role" = "server" ] && [ -n "$pq_port" ]; then
+            pre_cmds=$(cat <<EOF
+ExecStartPre=-/bin/sh -c 'iptables -t raw -C PREROUTING -p tcp --dport ${pq_port} -j NOTRACK 2>/dev/null || iptables -t raw -A PREROUTING -p tcp --dport ${pq_port} -j NOTRACK'
+ExecStartPre=-/bin/sh -c 'iptables -t raw -C OUTPUT -p tcp --sport ${pq_port} -j NOTRACK 2>/dev/null || iptables -t raw -A OUTPUT -p tcp --sport ${pq_port} -j NOTRACK'
+ExecStartPre=-/bin/sh -c 'iptables -t mangle -C OUTPUT -p tcp --sport ${pq_port} --tcp-flags RST RST -j DROP 2>/dev/null || iptables -t mangle -A OUTPUT -p tcp --sport ${pq_port} --tcp-flags RST RST -j DROP'
+EOF
+)
+            post_cmd="ExecStopPost=-/bin/sh -c 'iptables -t raw -D PREROUTING -p tcp --dport ${pq_port} -j NOTRACK 2>/dev/null || true; iptables -t raw -D OUTPUT -p tcp --sport ${pq_port} -j NOTRACK 2>/dev/null || true; iptables -t mangle -D OUTPUT -p tcp --sport ${pq_port} --tcp-flags RST RST -j DROP 2>/dev/null || true'"
+        elif [ "$pq_role" = "client" ] && [ -n "$pq_peer" ] && [ -n "$pq_port" ]; then
+            pre_cmds=$(cat <<EOF
+ExecStartPre=-/bin/sh -c 'iptables -t raw -C PREROUTING -s ${pq_peer} -p tcp --sport ${pq_port} -j NOTRACK 2>/dev/null || iptables -t raw -A PREROUTING -s ${pq_peer} -p tcp --sport ${pq_port} -j NOTRACK'
+ExecStartPre=-/bin/sh -c 'iptables -t raw -C OUTPUT -d ${pq_peer} -p tcp --dport ${pq_port} -j NOTRACK 2>/dev/null || iptables -t raw -A OUTPUT -d ${pq_peer} -p tcp --dport ${pq_port} -j NOTRACK'
+ExecStartPre=-/bin/sh -c 'iptables -t mangle -C OUTPUT -d ${pq_peer} -p tcp --dport ${pq_port} --tcp-flags RST RST -j DROP 2>/dev/null || iptables -t mangle -A OUTPUT -d ${pq_peer} -p tcp --dport ${pq_port} --tcp-flags RST RST -j DROP'
+EOF
+)
+            post_cmd="ExecStopPost=-/bin/sh -c 'iptables -t raw -D PREROUTING -s ${pq_peer} -p tcp --sport ${pq_port} -j NOTRACK 2>/dev/null || true; iptables -t raw -D OUTPUT -d ${pq_peer} -p tcp --dport ${pq_port} -j NOTRACK 2>/dev/null || true; iptables -t mangle -D OUTPUT -d ${pq_peer} -p tcp --dport ${pq_port} --tcp-flags RST RST -j DROP 2>/dev/null || true'"
+        fi
+        cat > "$SERVICE_FILE" << EOF
+[Unit]
+Description=DaggerConnect v5.0.0 (${SERVICE_NAME}) - quantom-paqet-x
+Documentation=https://github.com/hanselime/paqet https://github.com/xemadx/DaggerConnect-5.0.0
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+${pre_cmds}
+ExecStart=${PAQET_BIN} run -c ${CONFIG}
+${post_cmd}
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+LimitNOFILE=1048576
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=DaggerConnect-paqet-x
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable "$SERVICE_NAME" > /dev/null 2>&1
+        ok "Service installed: ${SERVICE_NAME}"
+        return 0
+    fi
     local extra_env=""
     if [ -n "$SERVER_PUBLIC_IP" ]; then
         extra_env="Environment=DC_SERVER_PUBLIC_IP=${SERVER_PUBLIC_IP}"
@@ -2680,6 +3170,11 @@ install_server() {
     echo ""
 
     ask_transport
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ensure_paqet_binary
+        CONFIG_FMT="yaml"
+        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     select_transport_release server || return 1
     echo ""
 
@@ -2687,6 +3182,12 @@ install_server() {
         PORT="8443"
     elif [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
         :
+    elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ask_num_range PORT "Remote Client listen port (avoid 80/443)" 8888 1 65535
+        if [ "$PORT" = "80" ] || [ "$PORT" = "443" ]; then
+            warn "Standard ports 80/443 are not recommended for quantom-paqet-x due to iptables NOTRACK/RST rules."
+        fi
+        echo ""
     else
         ask_num_range PORT "Listen port" 8443 1 65535
         echo ""
@@ -2696,6 +3197,16 @@ install_server() {
     echo ""
 
     case "$TRANSPORT" in
+        quantom-paqet-x)
+            while true; do
+                ask_required PAQET_PEER_IP "Remote Client IPv4 (Foreign server running quantom-paqet-x listener)"
+                validate_ip "$PAQET_PEER_IP" && break
+                warn "Enter a valid IPv4 address."
+            done
+            ask_paqet_network server "$PAQET_PEER_IP"
+            ask_paqet_settings server
+            echo ""
+            ;;
         dc6) ask_dc6_address server ;;
         ws|wss)
             ask WS_PATH "WebSocket path" "/ws"
@@ -2791,6 +3302,7 @@ install_server() {
                      "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" "$XHTTP_INSECURE" \
                      "$XHTTP_CDN_POOL" "$XHTTP_PEER_IP" "${PORTS[@]}" ;;
         tun)     write_server_config_tun     "$PORT" "$PSK" "$TUN_LOCAL_IP" "$TUN_PEER_IP" "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR" "$TUN_ENCAP" "$TUN_PROFILE" "$TUN_IFACE" "$TUN_SPOOF_SRC" "$TUN_SPOOF_DST" "$TUN_DCPI" "$TUN_NAME" "$TUN_HEARTBEAT_SEC" "$TUN_IDLE_TIMEOUT_SEC" "${PORTS[@]}" ;;
+        quantom-paqet-x) write_server_config_quantom_paqet_x "$PAQET_PEER_IP" "$PORT" "$PSK" "$PAQET_IFACE" "$PAQET_LOCAL_IP" "$PAQET_ROUTER_MAC" "$PAQET_MODE" "$PAQET_BLOCK" "$PAQET_MTU" "$PAQET_CONN" "${PORTS[@]}" ;;
     esac
     config_write_end
     chmod 0600 "$CONFIG"
@@ -2862,6 +3374,12 @@ install_server() {
         echo -e "  Wire IP   : ${BOLD}${TUN_LOCAL_IP} -> ${TUN_PEER_IP}${NC}"
         echo -e "  Device    : ${BOLD}${TUN_NAME}${NC}"
     fi
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        echo -e "  Peer      : ${BOLD}${PAQET_PEER_IP}:${PORT}${NC}"
+        echo -e "  Interface : ${BOLD}${PAQET_IFACE}${NC} (${PAQET_LOCAL_IP})"
+        echo -e "  GW MAC    : ${BOLD}${PAQET_ROUTER_MAC}${NC}"
+        echo -e "  KCP       : ${BOLD}${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU} | conn ${PAQET_CONN}${NC}"
+    fi
     if [ "$SOCKS5_ENABLED" = "true" ]; then
         echo -e "  SOCKS5    : ${BOLD}${SOCKS5_BIND}${NC}"
     fi
@@ -2884,10 +3402,15 @@ install_client() {
     echo ""
 
     ask_transport
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ensure_paqet_binary
+        CONFIG_FMT="yaml"
+        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     select_transport_release client || return 1
     echo ""
 
-    if [ "$TRANSPORT" != "tun" ] && [ "$TRANSPORT" != "xhttp" ] && [ "$TRANSPORT" != "xhttps" ]; then
+    if [ "$TRANSPORT" != "tun" ] && [ "$TRANSPORT" != "xhttp" ] && [ "$TRANSPORT" != "xhttps" ] && [ "$TRANSPORT" != "quantom-paqet-x" ]; then
         ask_connection_pool
     fi
 
@@ -2895,6 +3418,13 @@ install_client() {
         SERVER_PORT="8443"
     elif [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
         :
+    elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ask_num_range PORT "Listen port (must match Server; avoid 80/443)" 8888 1 65535
+        if [ "$PORT" = "80" ] || [ "$PORT" = "443" ]; then
+            warn "Standard ports 80/443 are not recommended for quantom-paqet-x due to iptables NOTRACK/RST rules."
+        fi
+        SERVER_PORT="$PORT"
+        echo ""
     else
         [ "$TRANSPORT" = "dc6" ] && info "Enter the server's LICENSED IPv4 and tunnel port here. IPv6 is requested separately."
         ask_server_endpoint
@@ -2905,6 +3435,12 @@ install_client() {
     echo ""
 
     case "$TRANSPORT" in
+        quantom-paqet-x)
+            ask_paqet_network client
+            SERVER_IP="${PAQET_LOCAL_IP}"
+            ask_paqet_settings client
+            echo ""
+            ;;
         dc6) ask_dc6_address client ;;
         ws|wss)
             ask WS_PATH "WebSocket path  (must match server)" "/ws"
@@ -3015,6 +3551,7 @@ install_client() {
                      "$XHTTP_INSECURE" "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" \
                      "$XHTTP_ORIGIN_PORT" "$CERT_FILE" "$KEY_FILE" "$XHTTP_PUBLIC_IP" ;;
         tun)     write_client_config_tun     "$SERVER_PORT" "$PSK" "$TUN_LOCAL_IP" "$TUN_PEER_IP" "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR" "$TUN_ENCAP" "$TUN_PROFILE" "$TUN_IFACE" "$TUN_SPOOF_SRC" "$TUN_SPOOF_DST" "$TUN_DCPI" "$TUN_NAME" "$TUN_HEARTBEAT_SEC" "$TUN_IDLE_TIMEOUT_SEC" ;;
+        quantom-paqet-x) write_client_config_quantom_paqet_x "$SERVER_PORT" "$PSK" "$PAQET_IFACE" "$PAQET_LOCAL_IP" "$PAQET_ROUTER_MAC" "$PAQET_MODE" "$PAQET_BLOCK" "$PAQET_MTU" ;;
     esac
     config_write_end
     chmod 0600 "$CONFIG"
@@ -3031,6 +3568,10 @@ install_client() {
     echo -e "  Transport : ${BOLD}${TRANSPORT}${NC}"
     if [ "$TRANSPORT" = "tun" ]; then
         echo -e "  Server    : ${BOLD}${TUN_PEER_IP}${NC}  ${DIM}(tun — no listen port)${NC}"
+    elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        echo -e "  Listener  : ${BOLD}0.0.0.0:${SERVER_PORT}${NC}  ${DIM}(${PAQET_IFACE} ${PAQET_LOCAL_IP})${NC}"
+        echo -e "  GW MAC    : ${BOLD}${PAQET_ROUTER_MAC}${NC}"
+        echo -e "  KCP       : ${BOLD}${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU}${NC}"
     else
         echo -e "  Server    : ${BOLD}${SERVER_IP}:${SERVER_PORT}${NC}"
     fi
@@ -3510,6 +4051,10 @@ except Exception:
     PAIR_TUN_SPOOF_SRC="${TUN_SPOOF_SRC:-}" \
     PAIR_TUN_SPOOF_DST="${TUN_SPOOF_DST:-}" \
     PAIR_DC6_IPV6="$dc6_target" \
+    PAIR_PAQET_MODE="${PAQET_MODE:-fast}" \
+    PAIR_PAQET_BLOCK="${PAQET_BLOCK:-aes-128-gcm}" \
+    PAIR_PAQET_MTU="${PAQET_MTU:-1350}" \
+    PAIR_PAQET_CONN="${PAQET_CONN:-6}" \
     python3 -c '
 import base64, json, os
 e = os.environ
@@ -3560,6 +4105,11 @@ elif tr == "tun":
         d["tun_sd"] = e["PAIR_TUN_SPOOF_SRC"]
 elif tr == "dc6":
     d["dc6_ip6"] = e["PAIR_DC6_IPV6"]
+elif tr == "quantom-paqet-x":
+    d["pq_mode"] = e["PAIR_PAQET_MODE"]
+    d["pq_block"] = e["PAIR_PAQET_BLOCK"]
+    d["pq_mtu"] = int(e["PAIR_PAQET_MTU"])
+    d["pq_conn"] = int(e["PAIR_PAQET_CONN"])
 raw = json.dumps(d, separators=(",", ":")).encode("utf-8")
 tok = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 print("dc-pair://" + tok)
@@ -3602,6 +4152,7 @@ vals = {
     "PORT": str(doc.get("tunnel_port", 24444)),
     "TUN_LOCAL_IP": doc.get("server_local_ip", ""),
     "TUN_PEER_IP": doc.get("client_ip", ""),
+    "PAQET_PEER_IP": doc.get("client_ip", ""),
     "TUN_PROFILE": spec.get("tun_profile", "tcp"),
     "TUN_DCPI": "yes" if spec.get("dcpi") else "no",
     "DC6_IPV6": doc.get("server_ip6", "::") or "::",
@@ -3629,6 +4180,11 @@ PY
     local def_name="dc-${TEST_ID//[^A-Za-z0-9_-]/-}"
     ask_service_name "$def_name"
     ask_pair_profile_id "$def_name"
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ensure_paqet_binary
+        CONFIG_FMT="yaml"
+        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     echo ""
 
     if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
@@ -3683,6 +4239,26 @@ PY
         [ -n "$TUN_PEER_IP" ] || ask_required TUN_PEER_IP "Client real IP"
     fi
 
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        PAQET_MODE="fast"
+        PAQET_BLOCK="aes-128-gcm"
+        PAQET_MTU="1350"
+        PAQET_CONN="6"
+        if [ -z "$PAQET_PEER_IP" ] || ! validate_ip "$PAQET_PEER_IP"; then
+            while true; do
+                ask_required PAQET_PEER_IP "Remote Client IPv4 (Foreign server)"
+                validate_ip "$PAQET_PEER_IP" && break
+                warn "Enter a valid IPv4 address."
+            done
+        fi
+        detect_paqet_network "$PAQET_PEER_IP"
+        if [ -z "$PAQET_IFACE" ] || ! validate_ip "$PAQET_LOCAL_IP" || ! validate_mac "$PAQET_ROUTER_MAC"; then
+            ask_paqet_network server "$PAQET_PEER_IP"
+        else
+            ok "Auto-detected network: ${PAQET_IFACE} (${PAQET_LOCAL_IP}) gw MAC ${PAQET_ROUTER_MAC}"
+        fi
+    fi
+
     ask_ports
     echo ""
     ask_socks5
@@ -3706,6 +4282,7 @@ PY
                      "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" "$XHTTP_INSECURE" \
                      "$XHTTP_CDN_POOL" "$XHTTP_PEER_IP" "${PORTS[@]}" ;;
         tun)     write_server_config_tun     "$PORT" "$PSK" "$TUN_LOCAL_IP" "$TUN_PEER_IP" "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR" "$TUN_ENCAP" "$TUN_PROFILE" "$TUN_IFACE" "$TUN_SPOOF_SRC" "$TUN_SPOOF_DST" "$TUN_DCPI" "$TUN_NAME" "$TUN_HEARTBEAT_SEC" "$TUN_IDLE_TIMEOUT_SEC" "${PORTS[@]}" ;;
+        quantom-paqet-x) write_server_config_quantom_paqet_x "$PAQET_PEER_IP" "$PORT" "$PSK" "$PAQET_IFACE" "$PAQET_LOCAL_IP" "$PAQET_ROUTER_MAC" "$PAQET_MODE" "$PAQET_BLOCK" "$PAQET_MTU" "$PAQET_CONN" "${PORTS[@]}" ;;
     esac
     config_write_end
     chmod 0600 "$CONFIG"
@@ -3779,6 +4356,10 @@ vals = {
     "TUN_SPOOF_SRC": d.get("tun_ss", ""),
     "TUN_SPOOF_DST": d.get("tun_sd", ""),
     "DC6_IPV6": d.get("dc6_ip6", ""),
+    "PAQET_MODE": d.get("pq_mode", "fast"),
+    "PAQET_BLOCK": d.get("pq_block", "aes-128-gcm"),
+    "PAQET_MTU": str(d.get("pq_mtu", 1350)),
+    "PAQET_CONN": str(d.get("pq_conn", 6)),
 }
 for k, v in vals.items():
     print(f"{k}={shlex.quote(str(v))}")
@@ -3788,21 +4369,33 @@ PY
     eval "$parsed"
     validate_label "$LABEL" || error "Invalid service name in pair link."
     CHANNEL="offline"; VERSION="v5.0.0"; SERVER_PUBLIC_IP=""; CONFIG_FMT="json"
+    local cfg_ext="json"
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ensure_paqet_binary
+        CONFIG_FMT="yaml"
+        cfg_ext="yaml"
+        VERSION=$("$PAQET_BIN" version 2>/dev/null | awk '/^Version:/ {print $2; exit}')
+        VERSION="${VERSION:-latest}"
+    fi
 
-    if [ -f "/etc/systemd/system/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ]; then
+    if [ -f "/etc/systemd/system/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ] || [ -f "${CONFIG_DIR}/${LABEL}.yaml" ]; then
         warn "Service ${LABEL} already exists."
         ask OVERWRITE "Overwrite ${LABEL}? (y/n)" "n"
         if [ "$OVERWRITE" != "y" ] && [ "$OVERWRITE" != "Y" ]; then
             ask_service_name ""
+            if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+                CONFIG_FMT="yaml"
+                CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+            fi
         else
             SERVICE_NAME="${LABEL}"
             SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-            CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.json"
+            CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${cfg_ext}"
         fi
     else
         SERVICE_NAME="${LABEL}"
         SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.json"
+        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${cfg_ext}"
     fi
 
     CERT_FILE=""; KEY_FILE=""
@@ -3818,6 +4411,15 @@ PY
         [ -n "$TUN_LOCAL_IP" ] || ask_required TUN_LOCAL_IP "Client real IP"
         TUN_IFACE=""
         TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
+    fi
+
+    if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        detect_paqet_network "${SERVER_IP:-1.1.1.1}"
+        if [ -z "$PAQET_IFACE" ] || ! validate_ip "$PAQET_LOCAL_IP" || ! validate_mac "$PAQET_ROUTER_MAC"; then
+            ask_paqet_network client "${SERVER_IP:-1.1.1.1}"
+        else
+            ok "Auto-detected network: ${PAQET_IFACE} (${PAQET_LOCAL_IP}) gw MAC ${PAQET_ROUTER_MAC}"
+        fi
     fi
 
     info "Service   : ${SERVICE_NAME}"
@@ -3844,6 +4446,7 @@ PY
                      "$XHTTP_INSECURE" "$XHTTP_CDN" "$XHTTP_CDN_HOST" "$XHTTP_CDN_PORT" "$XHTTP_CDN_IPS" \
                      "$XHTTP_ORIGIN_PORT" "$CERT_FILE" "$KEY_FILE" "$XHTTP_PUBLIC_IP" ;;
         tun)     write_client_config_tun     "$SERVER_PORT" "$PSK" "$TUN_LOCAL_IP" "$TUN_PEER_IP" "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR" "$TUN_ENCAP" "$TUN_PROFILE" "$TUN_IFACE" "$TUN_SPOOF_SRC" "$TUN_SPOOF_DST" "$TUN_DCPI" "$TUN_NAME" "$TUN_HEARTBEAT_SEC" "$TUN_IDLE_TIMEOUT_SEC" ;;
+        quantom-paqet-x) write_client_config_quantom_paqet_x "$SERVER_PORT" "$PSK" "$PAQET_IFACE" "$PAQET_LOCAL_IP" "$PAQET_ROUTER_MAC" "$PAQET_MODE" "$PAQET_BLOCK" "$PAQET_MTU" ;;
         *)       error "Unsupported transport in pair link: ${TRANSPORT}" ;;
     esac
     config_write_end
@@ -3868,6 +4471,7 @@ linktest_listen() {
     hr "Tester: Server side (generate Test Link)"
     [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
     ensure_launcher server
+    ensure_paqet_binary
     install_openssl
     SERVER_PUBLIC_IP=""
     ask_server_public_ip
@@ -3882,6 +4486,7 @@ linktest_listen() {
     result_file=$(mktemp /var/tmp/dc-test-result.XXXXXX) || error "Cannot create temporary result file."
     python3 "$BUNDLE_DIR/tester.py" server \
         --launcher "$LAUNCHER" \
+        --paqet "$PAQET_BIN" \
         --ip "$SERVER_PUBLIC_IP" \
         --ctrl-port "$ctrl_port" \
         --tunnel-port "$tunnel_port" \
@@ -3936,8 +4541,9 @@ linktest_probe() {
     hr "Tester: Client side (real end-to-end benchmark)"
     [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
     ensure_launcher client
+    ensure_paqet_binary
     install_openssl
-    local -a args=(client --launcher "$LAUNCHER" --link "$link" --mode "$mode")
+    local -a args=(client --launcher "$LAUNCHER" --paqet "$PAQET_BIN" --link "$link" --mode "$mode")
     if [ -n "$cf_domain" ] && [ -n "$cf_edge" ]; then
         args+=(--cf-domain "$cf_domain" --cf-port "$cf_port" --cf-edge-ip "$cf_edge" --cf-origin-port "$cf_origin")
     fi

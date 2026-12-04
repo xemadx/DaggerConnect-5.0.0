@@ -118,6 +118,329 @@ def generate_self_signed_cert(directory, common_name="daggerconnect.local"):
     return cert_path, key_path
 
 
+MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+
+
+def resolve_paqet_binary(cli_arg=""):
+    cands = []
+    if cli_arg:
+        cands.append(cli_arg)
+    cands.extend([
+        "/usr/local/bin/quantom-paqet-x",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "quantom-paqet-x"),
+        shutil.which("quantom-paqet-x") or "",
+    ])
+    for path in cands:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return ""
+
+
+def _parse_neigh_mac(text):
+    for line in text.splitlines():
+        low = line.lower()
+        if "failed" in low or "incomplete" in low:
+            continue
+        m = re.search(r"\blladdr\s+([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\b", line)
+        if m:
+            mac = m.group(1).lower()
+            if mac != "00:00:00:00:00:00":
+                return mac
+    return ""
+
+
+def _read_proc_arp_mac(ip_addr, iface):
+    try:
+        with open("/proc/net/arp", encoding="utf-8") as f:
+            lines = f.read().splitlines()[1:]
+        for ln in lines:
+            cols = ln.split()
+            if len(cols) >= 6 and cols[0] == ip_addr and cols[5] == iface:
+                mac = cols[3].lower()
+                if MAC_RE.match(mac) and mac != "00:00:00:00:00:00":
+                    return mac
+    except OSError:
+        pass
+    return ""
+
+
+def _trigger_arp(ip_addr, iface):
+    if not ip_addr:
+        return
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.2)
+            s.sendto(b"\x00", (ip_addr, 53))
+    except Exception:
+        pass
+    if shutil.which("ping"):
+        try:
+            subprocess.run(
+                ["ping", "-c", "1", "-W", "1", ip_addr],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except Exception:
+            pass
+    if shutil.which("arping") and iface:
+        try:
+            subprocess.run(
+                ["arping", "-c", "1", "-w", "1", "-I", iface, ip_addr],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except Exception:
+            pass
+
+
+def detect_paqet_network(target_ip="1.1.1.1"):
+    iface = ""
+    local_ip = ""
+    gw_ip = ""
+    for probe_ip in (target_ip or "1.1.1.1", "1.1.1.1"):
+        try:
+            out = subprocess.check_output(
+                ["ip", "-4", "route", "get", probe_ip],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            tokens = out.split()
+            if "dev" in tokens:
+                idx = tokens.index("dev")
+                if idx + 1 < len(tokens):
+                    iface = tokens[idx + 1]
+            if "src" in tokens:
+                idx = tokens.index("src")
+                if idx + 1 < len(tokens):
+                    local_ip = tokens[idx + 1]
+            if "via" in tokens:
+                idx = tokens.index("via")
+                if idx + 1 < len(tokens):
+                    gw_ip = tokens[idx + 1]
+            if iface:
+                break
+        except Exception:
+            pass
+
+    if not iface:
+        return {"ok": False, "reason": "cannot detect default network interface"}
+
+    if len(iface) > 15:
+        return {"ok": False, "reason": f"interface name '{iface}' exceeds 15 chars"}
+
+    try:
+        link_out = subprocess.check_output(
+            ["ip", "link", "show", "dev", iface],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+        if "link/ether" not in link_out:
+            return {"ok": False, "reason": f"interface {iface} is not Ethernet L2"}
+    except Exception:
+        return {"ok": False, "reason": f"cannot inspect interface {iface}"}
+
+    if not local_ip:
+        try:
+            addr_out = subprocess.check_output(
+                ["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", addr_out)
+            if m:
+                local_ip = m.group(1)
+        except Exception:
+            pass
+
+    if not local_ip:
+        return {"ok": False, "reason": f"no IPv4 address found on {iface}"}
+
+    arp_target = gw_ip or target_ip
+    mac = ""
+    if arp_target:
+        try:
+            nout = subprocess.check_output(
+                ["ip", "-4", "neigh", "show", arp_target, "dev", iface],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            mac = _parse_neigh_mac(nout)
+        except Exception:
+            pass
+        if not mac:
+            _trigger_arp(arp_target, iface)
+            try:
+                nout = subprocess.check_output(
+                    ["ip", "-4", "neigh", "show", arp_target, "dev", iface],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=3,
+                )
+                mac = _parse_neigh_mac(nout)
+            except Exception:
+                pass
+        if not mac:
+            mac = _read_proc_arp_mac(arp_target, iface)
+
+    if not mac and gw_ip and target_ip and target_ip != gw_ip:
+        _trigger_arp(target_ip, iface)
+        mac = _read_proc_arp_mac(target_ip, iface)
+
+    if not mac or not MAC_RE.match(mac):
+        return {"ok": False, "reason": f"cannot detect gateway MAC on {iface}"}
+
+    return {
+        "ok": True,
+        "interface": iface,
+        "local_ip": local_ip,
+        "gateway_ip": gw_ip,
+        "router_mac": mac,
+    }
+
+
+def _yaml_scalar(val):
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    return json.dumps(str(val))
+
+
+def dump_simple_yaml(obj, indent=0):
+    lines = []
+    pad = " " * indent
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                lines.append(f"{pad}{k}:")
+                lines.extend(dump_simple_yaml(v, indent + 2))
+            elif isinstance(v, list):
+                if not v:
+                    lines.append(f"{pad}{k}: []")
+                elif all(not isinstance(item, (dict, list)) for item in v):
+                    items = ", ".join(_yaml_scalar(item) for item in v)
+                    lines.append(f"{pad}{k}: [{items}]")
+                else:
+                    lines.append(f"{pad}{k}:")
+                    for item in v:
+                        if isinstance(item, dict):
+                            first = True
+                            for ik, iv in item.items():
+                                prefix = f"{pad}  - " if first else f"{pad}    "
+                                first = False
+                                if isinstance(iv, (dict, list)):
+                                    lines.append(f"{prefix}{ik}:")
+                                    lines.extend(dump_simple_yaml(iv, indent + 6))
+                                else:
+                                    lines.append(f"{prefix}{ik}: {_yaml_scalar(iv)}")
+                        else:
+                            lines.append(f"{pad}  - {_yaml_scalar(item)}")
+            else:
+                lines.append(f"{pad}{k}: {_yaml_scalar(v)}")
+    return lines
+
+
+def build_paqet_config(role, ctx):
+    """Build paqet YAML config dict.
+
+    DaggerConnect 'server' (Entry/Iran) maps to paqet role='client' (forward listener).
+    DaggerConnect 'client' (Exit/Foreign) maps to paqet role='server' (packet listener).
+    """
+    net_info = ctx["paqet_net"]
+    tp = int(ctx["tunnel_port"])
+    psk = ctx["psk"]
+    kcp_cfg = {
+        "mode": "fast",
+        "mtu": 1350,
+        "rcvwnd": 1024,
+        "sndwnd": 512 if role == "server" else 1024,
+        "block": "aes-128-gcm",
+        "key": psk,
+        "smuxbuf": 4194304,
+        "streambuf": 2097152,
+        "smuxkalive": 2,
+        "smuxktimeout": 8,
+    }
+    if role == "server":
+        return {
+            "role": "client",
+            "log": {"level": "info"},
+            "forward": [{
+                "listen": f"0.0.0.0:{ctx['map_bind']}",
+                "target": f"127.0.0.1:{ctx['map_target']}",
+                "protocol": "tcp",
+            }],
+            "network": {
+                "interface": net_info["interface"],
+                "ipv4": {
+                    "addr": f"{net_info['local_ip']}:0",
+                    "router_mac": net_info["router_mac"],
+                },
+                "tcp": {"local_flag": ["PA"], "remote_flag": ["PA"]},
+                "pcap": {"sockbuf": 4194304},
+            },
+            "server": {"addr": f"{ctx['client_ip']}:{tp}"},
+            "transport": {"protocol": "kcp", "conn": 4, "kcp": kcp_cfg},
+        }
+    return {
+        "role": "server",
+        "log": {"level": "info"},
+        "listen": {"addr": f":{tp}"},
+        "network": {
+            "interface": net_info["interface"],
+            "ipv4": {
+                "addr": f"{net_info['local_ip']}:{tp}",
+                "router_mac": net_info["router_mac"],
+            },
+            "tcp": {"local_flag": ["PA"]},
+            "pcap": {"sockbuf": 8388608},
+        },
+        "transport": {"protocol": "kcp", "conn": 1, "kcp": kcp_cfg},
+    }
+
+
+def apply_paqet_iptables(role, tunnel_port, peer_ip=""):
+    if not shutil.which("iptables"):
+        return []
+    tp = str(int(tunnel_port))
+    if role == "client":
+        rules = [
+            ["iptables", "-t", "raw", "PREROUTING", "-p", "tcp", "--dport", tp, "-j", "NOTRACK"],
+            ["iptables", "-t", "raw", "OUTPUT", "-p", "tcp", "--sport", tp, "-j", "NOTRACK"],
+            ["iptables", "-t", "mangle", "OUTPUT", "-p", "tcp", "--sport", tp, "--tcp-flags", "RST", "RST", "-j", "DROP"],
+        ]
+    else:
+        rules = [
+            ["iptables", "-t", "raw", "PREROUTING", "-s", peer_ip, "-p", "tcp", "--sport", tp, "-j", "NOTRACK"],
+            ["iptables", "-t", "raw", "OUTPUT", "-d", peer_ip, "-p", "tcp", "--dport", tp, "-j", "NOTRACK"],
+            ["iptables", "-t", "mangle", "OUTPUT", "-d", peer_ip, "-p", "tcp", "--dport", tp, "--tcp-flags", "RST", "RST", "-j", "DROP"],
+        ]
+    added = []
+    for base in rules:
+        exe, t_flag, table, chain, *rest = base
+        chk = [exe, t_flag, table, "-C", chain, *rest]
+        if subprocess.run(chk, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            continue
+        add = [exe, t_flag, table, "-A", chain, *rest]
+        if subprocess.run(add, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            added.append([exe, t_flag, table, "-D", chain, *rest])
+    return added
+
+
+def cleanup_paqet_iptables(undo_cmds):
+    for cmd in undo_cmds:
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        except Exception:
+            pass
+
+
 def encode_test_link(payload):
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -401,32 +724,44 @@ def resolve_server_public_ip(ip_arg, fallback_ip):
 
 
 class CoreRunner:
-    def __init__(self, launcher, workdir, extra_env=None):
+    def __init__(self, launcher, workdir, extra_env=None, paqet_bin=""):
         self.launcher = launcher
+        self.paqet_bin = paqet_bin
         self.workdir = workdir
         self.extra_env = dict(extra_env or {})
         self.proc = None
         self.log_path = None
+        self._iptables_undo = []
 
-    def start(self, config_doc, tag, extra_env=None):
+    def start(self, config_doc, tag, extra_env=None, is_paqet=False, paqet_role="", tunnel_port=0, peer_ip=""):
         self.stop()
-        cfg_path = os.path.join(self.workdir, f"{tag}.json")
         self.log_path = os.path.join(self.workdir, f"{tag}.log")
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(config_doc, f, indent=2)
-        os.chmod(cfg_path, 0o600)
-        logf = open(self.log_path, "w+b")
         env = os.environ.copy()
-        env["DC_CHANNEL"] = "offline"
-        env["DC_VERSION"] = "v5.0.0"
-        if self.extra_env:
-            env.update(self.extra_env)
+        if is_paqet:
+            cfg_path = os.path.join(self.workdir, f"{tag}.yaml")
+            yaml_text = "\n".join(dump_simple_yaml(config_doc)) + "\n"
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write(yaml_text)
+            os.chmod(cfg_path, 0o600)
+            self._iptables_undo = apply_paqet_iptables(paqet_role, tunnel_port, peer_ip)
+            cmd = [self.paqet_bin, "run", "-c", cfg_path]
         else:
-            env.pop("DC_SERVER_PUBLIC_IP", None)
+            cfg_path = os.path.join(self.workdir, f"{tag}.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(config_doc, f, indent=2)
+            os.chmod(cfg_path, 0o600)
+            env["DC_CHANNEL"] = "offline"
+            env["DC_VERSION"] = "v5.0.0"
+            if self.extra_env:
+                env.update(self.extra_env)
+            else:
+                env.pop("DC_SERVER_PUBLIC_IP", None)
+            cmd = [self.launcher, "-c", cfg_path]
         if extra_env:
             env.update(extra_env)
+        logf = open(self.log_path, "w+b")
         self.proc = subprocess.Popen(
-            [self.launcher, "-c", cfg_path],
+            cmd,
             stdout=logf,
             stderr=subprocess.STDOUT,
             env=env,
@@ -439,11 +774,18 @@ class CoreRunner:
 
     def wait_ready(self, timeout=6.0):
         deadline = time.monotonic() + timeout
+        ready_markers = (
+            "Ready",
+            "Connected",
+            "server listening for packets",
+            "TCP forwarder listening",
+            "client IPv4:",
+        )
         while time.monotonic() < deadline:
             if not self.is_alive():
                 return False
             tail = self.read_log_tail()
-            if "Ready" in tail or "Connected" in tail:
+            if any(m in tail for m in ready_markers):
                 time.sleep(0.25)
                 return self.is_alive()
             time.sleep(0.1)
@@ -472,7 +814,10 @@ class CoreRunner:
         lines = self._read_clean_lines()
         if not lines:
             return ""
-        err_lines = [ln for ln in lines if "[FATAL]" in ln or "[ERROR]" in ln]
+        err_lines = [
+            ln for ln in lines
+            if any(k in ln for k in ("[FATAL]", "[ERROR]", "failed to", "encountered an error", "validation failed"))
+        ]
         chosen = err_lines[-1] if err_lines else lines[-1]
         chosen = re.sub(r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+", "", chosen)
         return chosen[-max_chars:]
@@ -494,6 +839,9 @@ class CoreRunner:
                         pass
                     self.proc.wait(timeout=2)
             self.proc = None
+        if self._iptables_undo:
+            cleanup_paqet_iptables(self._iptables_undo)
+            self._iptables_undo = []
         cleanup_tun_device("dctst0")
 
 
@@ -865,7 +1213,8 @@ def run_server_mode(args):
     udp_stop = threading.Event()
     server_local_ip = detect_local_ipv4("1.1.1.1")
     server_pub_ip = resolve_server_public_ip(args.ip, server_local_ip)
-    runner = CoreRunner(args.launcher, workdir, extra_env={"DC_SERVER_PUBLIC_IP": server_pub_ip})
+    paqet_bin = resolve_paqet_binary(getattr(args, "paqet", ""))
+    runner = CoreRunner(args.launcher, workdir, extra_env={"DC_SERVER_PUBLIC_IP": server_pub_ip}, paqet_bin=paqet_bin)
     srv_ip6 = detect_global_ipv6()
     psk = secrets.token_hex(32)
     token = secrets.token_hex(12)
@@ -941,6 +1290,15 @@ def run_server_mode(args):
                     state["server_local_ip"] = srv_local
                     if spec.get("cf"):
                         state["cf_cfg"] = spec["cf"]
+                    if spec["transport"] == "quantom-paqet-x":
+                        if not paqet_bin:
+                            cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server skipping {spec['label']} (quantom-paqet-x binary missing)")
+                            return self._reply(200, {"ok": False, "skipped": True, "reason": "quantom-paqet-x binary missing on server"})
+                        paqet_net = detect_paqet_network(cli_ip)
+                        if not paqet_net.get("ok"):
+                            reason = paqet_net.get("reason", "network detection failed")
+                            cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server skipping {spec['label']} ({reason})")
+                            return self._reply(200, {"ok": False, "skipped": True, "reason": f"server: {reason}"})
                     ctx = {
                         "psk": psk,
                         "profile_id": "DC-LINKTEST",
@@ -954,9 +1312,15 @@ def run_server_mode(args):
                         "cert": cert,
                         "key": key,
                     }
-                    cfg = build_core_config("server", spec, ctx)
-                    cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server starting: {BOLD}{spec['label']}{NC} ...", end="")
-                    runner.start(cfg, f"srv-{spec['id']}")
+                    if spec["transport"] == "quantom-paqet-x":
+                        ctx["paqet_net"] = paqet_net
+                        cfg = build_paqet_config("server", ctx)
+                        cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server starting: {BOLD}{spec['label']}{NC} ...", end="")
+                        runner.start(cfg, f"srv-{spec['id']}", is_paqet=True, paqet_role="server", tunnel_port=args.tunnel_port, peer_ip=cli_ip)
+                    else:
+                        cfg = build_core_config("server", spec, ctx)
+                        cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server starting: {BOLD}{spec['label']}{NC} ...", end="")
+                        runner.start(cfg, f"srv-{spec['id']}")
                     if not runner.wait_ready(timeout=6.0):
                         err = runner.read_error_summary() or f"process exited ({runner.proc.returncode if runner.proc else '?'})"
                         runner.stop()
@@ -1048,7 +1412,7 @@ def run_server_mode(args):
     if srv_ip6:
         cprint(f"  {DIM}Server IPv6  : {srv_ip6}{NC}")
     cprint(f"  {DIM}Control Port : TCP/UDP {args.ctrl_port}{NC}")
-    cprint(f"  {DIM}Tunnel Port  : {args.tunnel_port} (quantum/nova also use {args.tunnel_port}..{args.tunnel_port + 256}; quantum+ uses UDP {min(65535, args.tunnel_port + 10000)}){NC}")
+    cprint(f"  {DIM}Tunnel Port  : {args.tunnel_port} (quantum/nova also use {args.tunnel_port}..{args.tunnel_port + 256}; quantum+ uses UDP {min(65535, args.tunnel_port + 10000)}; quantom-paqet-x uses TCP {args.tunnel_port} raw){NC}")
     cprint("")
     cprint(f"  {CYAN}{BOLD}Copy this Test Link and paste it on the Client server (Option 11 -> 2):{NC}")
     cprint("")
@@ -1102,6 +1466,7 @@ def build_test_suite(has_ipv6, cf_cfg=None):
         {"id": "tun-ipip", "label": "tun / ipip", "transport": "tun", "tun_profile": "ipip"},
         {"id": "tun-bip", "label": "tun / bip", "transport": "tun", "tun_profile": "bip"},
         {"id": "tun-dcpi", "label": "tun / dcpi", "transport": "tun", "tun_profile": "tcp", "dcpi": True},
+        {"id": "quantom-paqet-x", "label": "quantom-paqet-x", "transport": "quantom-paqet-x"},
     ]
     if has_ipv6:
         suite.append({"id": "dc6", "label": "dc6 (IPv6)", "transport": "dc6"})
@@ -1175,11 +1540,12 @@ def run_client_mode(args):
             "origin_port": args.cf_origin_port,
         }
 
+    paqet_bin = resolve_paqet_binary(getattr(args, "paqet", ""))
     suite = build_test_suite(has_ipv6, cf_cfg)
     total = len(suite)
     workdir = tempfile.mkdtemp(prefix="dc-test-cli-")
     os.chmod(workdir, 0o700)
-    runner = CoreRunner(args.launcher, workdir)
+    runner = CoreRunner(args.launcher, workdir, paqet_bin=paqet_bin)
     cert, key = generate_self_signed_cert(workdir, args.cf_domain or "daggerconnect.local")
 
     echo_port = pick_free_tcp_port()
@@ -1199,6 +1565,18 @@ def run_client_mode(args):
                 cprint(f"  [{idx:2d}/{total}] {label:<18} -> {YELLOW}SKIP{NC} (openssl missing on client)")
                 results.append({"label": label, "skipped": True, "reason": "openssl missing on client"})
                 continue
+            paqet_net = None
+            if spec["transport"] == "quantom-paqet-x":
+                if not paqet_bin:
+                    cprint(f"  [{idx:2d}/{total}] {label:<18} -> {YELLOW}SKIP{NC} (quantom-paqet-x binary missing on client)")
+                    results.append({"label": label, "skipped": True, "reason": "quantom-paqet-x binary missing on client"})
+                    continue
+                paqet_net = detect_paqet_network(srv_ip)
+                if not paqet_net.get("ok"):
+                    reason = paqet_net.get("reason", "network detection failed")
+                    cprint(f"  [{idx:2d}/{total}] {label:<18} -> {YELLOW}SKIP{NC} ({reason})")
+                    results.append({"label": label, "skipped": True, "reason": f"client: {reason}"})
+                    continue
 
             cprint(f"  [{idx:2d}/{total}] Testing {BOLD}{label:<16}{NC} ...", end="")
             try:
@@ -1216,6 +1594,11 @@ def run_client_mode(args):
                 continue
 
             if not srv_resp.get("ok"):
+                if srv_resp.get("skipped"):
+                    reason = srv_resp.get("reason", "skipped by server")
+                    cprint(f" {YELLOW}SKIP{NC} ({reason})")
+                    results.append({"label": label, "skipped": True, "reason": reason})
+                    continue
                 err = srv_resp.get("error", "server start failed")
                 cprint(f" {RED}FAIL{NC} (server: {err})")
                 results.append({"label": label, "ok": False, "error": f"server: {err}"})
@@ -1232,8 +1615,13 @@ def run_client_mode(args):
                 "cert": cert,
                 "key": key,
             }
-            cfg = build_core_config("client", spec, ctx)
-            runner.start(cfg, f"cli-{spec['id']}")
+            if spec["transport"] == "quantom-paqet-x":
+                ctx["paqet_net"] = paqet_net
+                cfg = build_paqet_config("client", ctx)
+                runner.start(cfg, f"cli-{spec['id']}", is_paqet=True, paqet_role="client", tunnel_port=tunnel_port)
+            else:
+                cfg = build_core_config("client", spec, ctx)
+                runner.start(cfg, f"cli-{spec['id']}")
             if not runner.wait_ready(timeout=6.0):
                 err = runner.read_error_summary() or "client core exited"
                 runner.stop()
@@ -1313,11 +1701,13 @@ def main():
     ps.add_argument("--ctrl-port", type=int, default=24443)
     ps.add_argument("--tunnel-port", type=int, default=24444)
     ps.add_argument("--result-out", default="")
+    ps.add_argument("--paqet", default="")
 
     pc = sub.add_parser("client")
     pc.add_argument("--launcher", required=True)
     pc.add_argument("--link", required=True)
     pc.add_argument("--mode", choices=["full", "quick"], default="full")
+    pc.add_argument("--paqet", default="")
     pc.add_argument("--cf-domain", default="")
     pc.add_argument("--cf-port", type=int, default=443)
     pc.add_argument("--cf-edge-ip", default="")

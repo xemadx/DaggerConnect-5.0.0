@@ -27,9 +27,11 @@ dagger
 ## ساختار مخزن
 
 - `setup.sh`: اسکریپت دانلود، بررسی چک‌سام و اجرای نصب روی سرور
-- `DaggerConnect-5.0.0/`: فایل‌های اصلی بسته (بدون تغییر نسبت به بسته مرجع)
+- `DaggerConnect-5.0.0/`: فایل‌های اصلی بسته
   - `install.sh`
+  - `tester.py`
   - `DaggerConnect`
+  - `quantom-paqet-x` (آخرین نسخه کامپایل استاتیک از `hanselime/paqet`)
   - `runtime.tar.gz`
   - `runtime-manifest.json`
   - `SHA256SUMS`

@@ -7,6 +7,7 @@ FILES=(
     "install.sh"
     "tester.py"
     "DaggerConnect"
+    "quantom-paqet-x"
     "runtime-manifest.json"
     "runtime.tar.gz"
 )
@@ -97,7 +98,7 @@ main() {
     trap - EXIT
     ok "Bundle ready in ${INSTALL_DIR}."
 
-    chmod 755 "$INSTALL_DIR/install.sh" "$INSTALL_DIR/tester.py" "$INSTALL_DIR/DaggerConnect"
+    chmod 755 "$INSTALL_DIR/install.sh" "$INSTALL_DIR/tester.py" "$INSTALL_DIR/DaggerConnect" "$INSTALL_DIR/quantom-paqet-x"
     chmod 644 "$INSTALL_DIR/runtime-manifest.json" "$INSTALL_DIR/runtime.tar.gz" "$INSTALL_DIR/SHA256SUMS"
 
     mkdir -p /usr/local/bin
