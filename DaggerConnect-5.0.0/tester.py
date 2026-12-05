@@ -1566,7 +1566,7 @@ def pick_protocols_tui(include_cf=False):
     def render():
         nonlocal scroll_offset
         term_size = shutil.get_terminal_size((80, 24))
-        max_visible = max(6, min(len(items), term_size.lines - 11))
+        max_visible = max(6, min(len(items), term_size.lines - 10))
         if cursor < len(items):
             if cursor < scroll_offset:
                 scroll_offset = cursor
@@ -1575,10 +1575,9 @@ def pick_protocols_tui(include_cf=False):
 
         sel_count = sum(1 for v in selected if v)
         lines = [
-            "\033[H\033[J",
-            f"  {c_bold}Patched By @CyberPatcher{c_nc}",
+            f"\033[H\033[J  {c_bold}Patched By @CyberPatcher{c_nc}",
             f"  {c_cyan}{c_bold}Custom Test — Select Protocols to Test & Compare{c_nc}",
-            f"  {c_dim}Up/Down: Move | Enter/Space: Toggle | Enter on [ OK ]: Start | A: All/None | Q/Esc: Cancel{c_nc}",
+            f"  {c_dim}Up/Down: Move | Enter/Space: Toggle | OK: Start | A: All | Q: Cancel{c_nc}",
             "",
         ]
         if scroll_offset > 0:
@@ -1607,7 +1606,7 @@ def pick_protocols_tui(include_cf=False):
         else:
             lines.append("")
 
-        lines.append(f"  {c_dim}{'-' * 68}{c_nc}")
+        lines.append(f"  {c_dim}{'-' * 66}{c_nc}")
         status_line = f"  Selected: {c_bold}{sel_count}/{len(items)}{c_nc}"
         if warn_msg:
             status_line += f"   {c_yellow}{warn_msg}{c_nc}"
@@ -1628,7 +1627,7 @@ def pick_protocols_tui(include_cf=False):
             cancel_fmt = f"{c_dim}  {cancel_label}  {c_nc}"
 
         lines.append(f"  {ok_fmt}    {cancel_fmt}")
-        tty_w.write("\n".join(lines) + "\n")
+        tty_w.write("\n".join(lines))
         tty_w.flush()
 
     old_attrs = termios.tcgetattr(tty_r)
@@ -1658,17 +1657,7 @@ def pick_protocols_tui(include_cf=False):
             elif key == "ALL":
                 target_state = not all(selected)
                 selected = [target_state] * len(items)
-            elif key == "SPACE":
-                if cursor < len(items):
-                    selected[cursor] = not selected[cursor]
-                elif cursor == len(items):
-                    chosen = [items[i]["id"] for i, ok in enumerate(selected) if ok]
-                    if chosen:
-                        return chosen
-                    warn_msg = "Select at least 1 protocol first!"
-                else:
-                    return None
-            elif key == "ENTER":
+            elif key in ("SPACE", "ENTER"):
                 if cursor < len(items):
                     selected[cursor] = not selected[cursor]
                 elif cursor == len(items):
