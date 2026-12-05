@@ -887,7 +887,9 @@ class EchoHandler(socketserver.BaseRequestHandler):
                             break
                     break
                 elif cmd == "UP":
+                    progress_mode = len(parts) > 1 and parts[1] == "PROGRESS"
                     total = 0
+                    last_report = time.monotonic()
                     while True:
                         hdr = recv_exact(self.request, 4)
                         if not hdr:
@@ -901,6 +903,14 @@ class EchoHandler(socketserver.BaseRequestHandler):
                         if not payload:
                             break
                         total += len(payload)
+                        if progress_mode:
+                            now = time.monotonic()
+                            if now - last_report >= 0.15:
+                                try:
+                                    self.request.sendall(f"P {total}\n".encode("ascii"))
+                                except OSError:
+                                    break
+                                last_report = now
                     try:
                         self.request.sendall(f"RECEIVED {total}\n".encode("ascii"))
                     except OSError:
@@ -998,71 +1008,125 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
     # 3. Download speed (Client -> Server, parallel streams)
     down_bytes = [0] * streams
     down_errs = [0] * streams
+    max_down_wait = max(12.0, stream_secs + 10.0)
 
     def run_down(idx):
+        sock = None
         try:
             sock = socket.create_connection((host, port), timeout=5.0)
-            sock.settimeout(max(8.0, stream_secs + 6.0))
+            sock.settimeout(6.5)
             sock.sendall(f"DOWN {stream_secs:.2f}\n".encode("ascii"))
-            while True:
+            while time.monotonic() - t_down0 < max_down_wait:
                 buf = sock.recv(65536)
                 if not buf:
                     break
                 down_bytes[idx] += len(buf)
-            sock.close()
         except Exception:
             down_errs[idx] += 1
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
     t_down0 = time.monotonic()
     threads = [threading.Thread(target=run_down, args=(i,), daemon=True) for i in range(streams)]
     for th in threads:
         th.start()
+    down_join_deadline = t_down0 + max_down_wait + 2.0
     for th in threads:
-        th.join(timeout=max(10.0, stream_secs + 8.0))
+        th.join(timeout=max(0.05, down_join_deadline - time.monotonic()))
     t_down = max(0.2, time.monotonic() - t_down0)
     total_down = sum(down_bytes)
     down_mbps = round((total_down * 8.0) / (t_down * 1_000_000.0), 2)
 
-    # 4. Upload speed (Server -> Client, parallel streams)
+    # 4. Upload speed (Server -> Client, parallel streams; counts only peer-confirmed bytes)
     up_bytes = [0] * streams
     up_errs = [0] * streams
+    max_up_wait = max(14.0, stream_secs + 12.0)
 
     def run_up(idx):
+        sock = None
+        confirmed = 0
         try:
             sock = socket.create_connection((host, port), timeout=5.0)
-            sock.settimeout(max(8.0, stream_secs + 6.0))
-            sock.sendall(b"UP\n")
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(max(8.0, stream_secs + 5.0))
+            sock.sendall(b"UP PROGRESS\n")
             frame = struct.pack("!I", len(CHUNK_64K)) + CHUNK_64K
             end_at = time.monotonic() + stream_secs
             while time.monotonic() < end_at:
                 sock.sendall(frame)
             sock.sendall(struct.pack("!I", 0))
-            resp = b""
+
+            resp_buf = b""
+            last_progress = time.monotonic()
+            sock.settimeout(1.0)
+            got_final = False
             while True:
-                part = sock.recv(128)
+                now = time.monotonic()
+                if now - t_up0 >= max_up_wait:
+                    if confirmed == 0:
+                        up_errs[idx] += 1
+                    break
+                if now - last_progress >= 6.5:
+                    up_errs[idx] += 1
+                    break
+                try:
+                    part = sock.recv(1024)
+                except socket.timeout:
+                    continue
                 if not part:
+                    if not got_final:
+                        up_errs[idx] += 1
                     break
-                resp += part
-                if b"\n" in resp:
+                resp_buf += part
+                while b"\n" in resp_buf:
+                    raw_line, resp_buf = resp_buf.split(b"\n", 1)
+                    line = raw_line.decode("ascii", errors="replace").strip()
+                    if line.startswith("P "):
+                        try:
+                            val = int(line[2:])
+                            if val > confirmed:
+                                confirmed = val
+                                last_progress = time.monotonic()
+                        except ValueError:
+                            pass
+                    elif line.startswith("RECEIVED "):
+                        try:
+                            confirmed = max(confirmed, int(line[9:]))
+                        except ValueError:
+                            pass
+                        got_final = True
+                        break
+                if got_final:
                     break
-            sock.close()
-            if resp.startswith(b"RECEIVED "):
-                up_bytes[idx] = int(resp.decode("ascii").split()[1])
+            up_bytes[idx] = confirmed
         except Exception:
+            up_bytes[idx] = confirmed
             up_errs[idx] += 1
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
     t_up0 = time.monotonic()
     threads = [threading.Thread(target=run_up, args=(i,), daemon=True) for i in range(streams)]
     for th in threads:
         th.start()
+    up_join_deadline = t_up0 + max_up_wait + 2.0
     for th in threads:
-        th.join(timeout=max(10.0, stream_secs + 8.0))
+        th.join(timeout=max(0.05, up_join_deadline - time.monotonic()))
     t_up = max(0.2, time.monotonic() - t_up0)
     total_up = sum(up_bytes)
     up_mbps = round((total_up * 8.0) / (t_up * 1_000_000.0), 2)
 
-    return {
-        "ok": total_down > 0 or total_up > 0,
+    ok = total_down > 0 and total_up > 0
+    res = {
+        "ok": ok,
         "connect_ms": connect_ms,
         "avg_ms": round(avg_ms, 1),
         "min_ms": round(min_ms, 1),
@@ -1073,6 +1137,14 @@ def probe_tunnel_from_server(targets, connect_timeout, ping_count, stream_secs, 
         "up_mbps": up_mbps,
         "stream_errs": sum(down_errs) + sum(up_errs),
     }
+    if not ok:
+        if total_down == 0 and total_up == 0:
+            res["error"] = "no tunnel throughput (0 bytes received)"
+        elif total_down == 0:
+            res["error"] = "download stalled (0 bytes received)"
+        else:
+            res["error"] = "upload stalled (0 bytes confirmed by peer)"
+    return res
 
 
 def start_udp_echo_server(port, stop_event):
@@ -1868,7 +1940,7 @@ def run_client_mode(args):
                         "stream_secs": stream_secs,
                         "streams": streams,
                     },
-                    timeout=int(stream_secs * 2 + 45),
+                    timeout=int(stream_secs * 3 + 55),
                 )
             except Exception as exc:
                 probe_res = {"ok": False, "error": f"probe error: {exc}"}
