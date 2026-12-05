@@ -1477,6 +1477,230 @@ def build_test_suite(has_ipv6, cf_cfg=None):
     return suite
 
 
+def pick_protocols_tui(include_cf=False):
+    """Interactive keyboard checklist on /dev/tty to select 1 or more protocols."""
+    import select
+    import termios
+    import tty
+
+    cf_cfg = {"host": "", "port": 443, "edge_ip": ""} if include_cf else None
+    items = build_test_suite(True, cf_cfg)
+    selected = [False] * len(items)
+    cursor = 0  # 0..len(items)-1 = protocols, len(items) = OK button, len(items)+1 = Cancel
+    scroll_offset = 0
+    warn_msg = ""
+
+    close_r = False
+    tty_w = None
+    try:
+        tty_r = os.open("/dev/tty", os.O_RDONLY)
+        tty_w = open("/dev/tty", "w", encoding="utf-8", errors="replace", buffering=1)
+        close_r = True
+    except OSError:
+        tty_r = sys.stdin.fileno()
+        tty_w = sys.stderr
+
+    use_color = os.isatty(tty_r) and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
+    c_bold = "\033[1m" if use_color else ""
+    c_dim = "\033[2m" if use_color else ""
+    c_green = "\033[0;32m" if use_color else ""
+    c_yellow = "\033[1;33m" if use_color else ""
+    c_cyan = "\033[0;36m" if use_color else ""
+    c_red = "\033[0;31m" if use_color else ""
+    c_nc = "\033[0m" if use_color else ""
+
+    chk_mark = "✓"
+    try:
+        chk_mark.encode(getattr(tty_w, "encoding", None) or "utf-8")
+    except Exception:
+        chk_mark = "x"
+
+    def read_key():
+        ch = os.read(tty_r, 1)
+        if not ch:
+            return "QUIT"
+        if ch == b"\x03":
+            raise KeyboardInterrupt
+        if ch in (b"\r", b"\n"):
+            return "ENTER"
+        if ch == b" ":
+            return "SPACE"
+        if ch in (b"a", b"A"):
+            return "ALL"
+        if ch in (b"q", b"Q"):
+            return "QUIT"
+        if ch in (b"k", b"K", b"w", b"W"):
+            return "UP"
+        if ch in (b"j", b"J", b"s", b"S"):
+            return "DOWN"
+        if ch == b"\x1b":
+            r, _, _ = select.select([tty_r], [], [], 0.05)
+            if not r:
+                return "QUIT"
+            seq = os.read(tty_r, 1)
+            if seq in (b"[", b"O"):
+                r2, _, _ = select.select([tty_r], [], [], 0.05)
+                if not r2:
+                    return "NONE"
+                code = os.read(tty_r, 1)
+                if code == b"A":
+                    return "UP"
+                if code == b"B":
+                    return "DOWN"
+                if code == b"C":
+                    return "RIGHT"
+                if code == b"D":
+                    return "LEFT"
+                if code == b"H":
+                    return "HOME"
+                if code == b"F":
+                    return "END"
+                # Consume any trailing tilde/modifier bytes (e.g. \x1b[1~)
+                while select.select([tty_r], [], [], 0.01)[0]:
+                    extra = os.read(tty_r, 1)
+                    if extra.isalpha() or extra == b"~":
+                        break
+            return "NONE"
+        return "NONE"
+
+    def render():
+        nonlocal scroll_offset
+        term_size = shutil.get_terminal_size((80, 24))
+        max_visible = max(6, min(len(items), term_size.lines - 11))
+        if cursor < len(items):
+            if cursor < scroll_offset:
+                scroll_offset = cursor
+            elif cursor >= scroll_offset + max_visible:
+                scroll_offset = cursor - max_visible + 1
+
+        sel_count = sum(1 for v in selected if v)
+        lines = [
+            "\033[H\033[J",
+            f"  {c_bold}Patched By @CyberPatcher{c_nc}",
+            f"  {c_cyan}{c_bold}Custom Test — Select Protocols to Test & Compare{c_nc}",
+            f"  {c_dim}Up/Down: Move | Enter/Space: Toggle | Enter on [ OK ]: Start | A: All/None | Q/Esc: Cancel{c_nc}",
+            "",
+        ]
+        if scroll_offset > 0:
+            lines.append(f"  {c_dim}  ▲ ({scroll_offset} more above){c_nc}")
+        else:
+            lines.append("")
+
+        end_idx = min(len(items), scroll_offset + max_visible)
+        for idx in range(scroll_offset, end_idx):
+            is_cur = idx == cursor
+            is_sel = selected[idx]
+            ptr = f"{c_cyan}{c_bold}>{c_nc}" if is_cur else " "
+            box = f"{c_green}{c_bold}[{chk_mark}]{c_nc}" if is_sel else f"{c_dim}[ ]{c_nc}"
+            lbl = items[idx]["label"]
+            if is_cur:
+                lbl_fmt = f"{c_bold}{c_cyan}{lbl}{c_nc}"
+            elif is_sel:
+                lbl_fmt = f"{c_green}{lbl}{c_nc}"
+            else:
+                lbl_fmt = lbl
+            lines.append(f"  {ptr} {box} {idx + 1:2d}. {lbl_fmt}")
+
+        rem = len(items) - end_idx
+        if rem > 0:
+            lines.append(f"  {c_dim}  ▼ ({rem} more below){c_nc}")
+        else:
+            lines.append("")
+
+        lines.append(f"  {c_dim}{'-' * 68}{c_nc}")
+        status_line = f"  Selected: {c_bold}{sel_count}/{len(items)}{c_nc}"
+        if warn_msg:
+            status_line += f"   {c_yellow}{warn_msg}{c_nc}"
+        lines.append(status_line)
+
+        ok_label = f"[  OK — Run {sel_count} Selected  ]"
+        cancel_label = "[ Cancel ]"
+        if cursor == len(items):
+            ok_fmt = f"{c_green}{c_bold}> {ok_label} <{c_nc}"
+        elif sel_count > 0:
+            ok_fmt = f"{c_green}  {ok_label}  {c_nc}"
+        else:
+            ok_fmt = f"{c_dim}  {ok_label}  {c_nc}"
+
+        if cursor == len(items) + 1:
+            cancel_fmt = f"{c_red}{c_bold}> {cancel_label} <{c_nc}"
+        else:
+            cancel_fmt = f"{c_dim}  {cancel_label}  {c_nc}"
+
+        lines.append(f"  {ok_fmt}    {cancel_fmt}")
+        tty_w.write("\n".join(lines) + "\n")
+        tty_w.flush()
+
+    old_attrs = termios.tcgetattr(tty_r)
+    total_rows = len(items) + 2
+    try:
+        tty.setcbreak(tty_r)
+        tty_w.write("\033[?1049h\033[?25l")
+        tty_w.flush()
+        while True:
+            render()
+            key = read_key()
+            warn_msg = ""
+            if key == "UP":
+                cursor = (cursor - 1) % total_rows
+            elif key == "DOWN":
+                cursor = (cursor + 1) % total_rows
+            elif key == "RIGHT":
+                if cursor == len(items):
+                    cursor = len(items) + 1
+            elif key == "LEFT":
+                if cursor == len(items) + 1:
+                    cursor = len(items)
+            elif key == "HOME":
+                cursor = 0
+            elif key == "END":
+                cursor = len(items)
+            elif key == "ALL":
+                target_state = not all(selected)
+                selected = [target_state] * len(items)
+            elif key == "SPACE":
+                if cursor < len(items):
+                    selected[cursor] = not selected[cursor]
+                elif cursor == len(items):
+                    chosen = [items[i]["id"] for i, ok in enumerate(selected) if ok]
+                    if chosen:
+                        return chosen
+                    warn_msg = "Select at least 1 protocol first!"
+                else:
+                    return None
+            elif key == "ENTER":
+                if cursor < len(items):
+                    selected[cursor] = not selected[cursor]
+                elif cursor == len(items):
+                    chosen = [items[i]["id"] for i, ok in enumerate(selected) if ok]
+                    if chosen:
+                        return chosen
+                    warn_msg = "Select at least 1 protocol first!"
+                else:
+                    return None
+            elif key == "QUIT":
+                return None
+    finally:
+        try:
+            termios.tcsetattr(tty_r, termios.TCSADRAIN, old_attrs)
+        except Exception:
+            pass
+        try:
+            tty_w.write("\033[?25h\033[?1049l")
+            tty_w.flush()
+        except Exception:
+            pass
+        if close_r:
+            try:
+                os.close(tty_r)
+            except OSError:
+                pass
+            try:
+                tty_w.close()
+            except Exception:
+                pass
+
+
 def run_client_mode(args):
     try:
         info = decode_test_link(args.link)
@@ -1542,6 +1766,16 @@ def run_client_mode(args):
 
     paqet_bin = resolve_paqet_binary(getattr(args, "paqet", ""))
     suite = build_test_suite(has_ipv6, cf_cfg)
+    only_raw = getattr(args, "only", "")
+    if only_raw:
+        only_ids = [x.strip() for x in only_raw.split(",") if x.strip()]
+        only_set = set(only_ids)
+        suite = [s for s in suite if s["id"] in only_set]
+        if not suite:
+            cprint(f"{RED}  No matching protocols selected ({only_raw}).{NC}")
+            sys.exit(1)
+        cprint(f"  {CYAN}Custom test ({len(suite)}):{NC} {', '.join(s['label'] for s in suite)}")
+        cprint("")
     total = len(suite)
     workdir = tempfile.mkdtemp(prefix="dc-test-cli-")
     os.chmod(workdir, 0o700)
@@ -1707,15 +1941,27 @@ def main():
     pc.add_argument("--launcher", required=True)
     pc.add_argument("--link", required=True)
     pc.add_argument("--mode", choices=["full", "quick"], default="full")
+    pc.add_argument("--only", default="")
     pc.add_argument("--paqet", default="")
     pc.add_argument("--cf-domain", default="")
     pc.add_argument("--cf-port", type=int, default=443)
     pc.add_argument("--cf-edge-ip", default="")
     pc.add_argument("--cf-origin-port", type=int, default=8443)
 
+    pp = sub.add_parser("pick")
+    pp.add_argument("--with-cf", action="store_true")
+
     args = p.parse_args()
     if args.cmd == "server":
         run_server_mode(args)
+    elif args.cmd == "pick":
+        try:
+            chosen = pick_protocols_tui(include_cf=args.with_cf)
+        except KeyboardInterrupt:
+            sys.exit(130)
+        if not chosen:
+            sys.exit(2)
+        print(",".join(chosen))
     else:
         run_client_mode(args)
 
