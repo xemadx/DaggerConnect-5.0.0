@@ -1477,7 +1477,7 @@ def build_test_suite(has_ipv6, cf_cfg=None):
     return suite
 
 
-def pick_protocols_tui(include_cf=False):
+def pick_protocols_tui(include_cf=False, test_mode="full"):
     """Interactive keyboard checklist on /dev/tty to select 1 or more protocols."""
     import select
     import termios
@@ -1576,7 +1576,7 @@ def pick_protocols_tui(include_cf=False):
         sel_count = sum(1 for v in selected if v)
         lines = [
             f"\033[H\033[J  {c_bold}Patched By @CyberPatcher{c_nc}",
-            f"  {c_cyan}{c_bold}Custom Test — Select Protocols to Test & Compare{c_nc}",
+            f"  {c_cyan}{c_bold}Custom Test ({test_mode}) — Select Protocols to Test & Compare{c_nc}",
             f"  {c_dim}Up/Down: Move | Enter/Space: Toggle | OK: Start | A: All | Q: Cancel{c_nc}",
             "",
         ]
@@ -1612,7 +1612,7 @@ def pick_protocols_tui(include_cf=False):
             status_line += f"   {c_yellow}{warn_msg}{c_nc}"
         lines.append(status_line)
 
-        ok_label = f"[  OK — Run {sel_count} Selected  ]"
+        ok_label = f"[  OK — Run {sel_count} ({test_mode})  ]"
         cancel_label = "[ Cancel ]"
         if cursor == len(items):
             ok_fmt = f"{c_green}{c_bold}> {ok_label} <{c_nc}"
@@ -1763,7 +1763,7 @@ def run_client_mode(args):
         if not suite:
             cprint(f"{RED}  No matching protocols selected ({only_raw}).{NC}")
             sys.exit(1)
-        cprint(f"  {CYAN}Custom test ({len(suite)}):{NC} {', '.join(s['label'] for s in suite)}")
+        cprint(f"  {CYAN}Custom {args.mode} test ({len(suite)}):{NC} {', '.join(s['label'] for s in suite)}")
         cprint("")
     total = len(suite)
     workdir = tempfile.mkdtemp(prefix="dc-test-cli-")
@@ -1939,13 +1939,14 @@ def main():
 
     pp = sub.add_parser("pick")
     pp.add_argument("--with-cf", action="store_true")
+    pp.add_argument("--mode", choices=["full", "quick"], default="full")
 
     args = p.parse_args()
     if args.cmd == "server":
         run_server_mode(args)
     elif args.cmd == "pick":
         try:
-            chosen = pick_protocols_tui(include_cf=args.with_cf)
+            chosen = pick_protocols_tui(include_cf=args.with_cf, test_mode=args.mode)
         except KeyboardInterrupt:
             sys.exit(130)
         if not chosen:

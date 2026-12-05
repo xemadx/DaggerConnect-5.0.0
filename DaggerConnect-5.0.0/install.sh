@@ -4562,7 +4562,7 @@ linktest_menu() {
     echo "    2) Client   (paste the Test Link and test all protocols)"
     echo "    0) Back"
     echo ""
-    local c link mode_choice mode only_ids cf_choice cf_domain cf_port cf_edge cf_origin
+    local c link mode_choice mode custom_mode="false" sub_mode="" only_ids cf_choice cf_domain cf_port cf_edge cf_origin
     ask c "Choice" ""
     case "$c" in
         1) linktest_listen ;;
@@ -4581,12 +4581,26 @@ linktest_menu() {
             while true; do
                 ask mode_choice "Choice" "1"
                 case "$mode_choice" in
-                    1) mode="full"; break ;;
-                    2) mode="quick"; break ;;
-                    3) mode="custom"; break ;;
+                    1) mode="full"; custom_mode="false"; break ;;
+                    2) mode="quick"; custom_mode="false"; break ;;
+                    3) custom_mode="true"; break ;;
                     *) warn "Please choose 1, 2, or 3." ;;
                 esac
             done
+            if [ "$custom_mode" = "true" ]; then
+                echo ""
+                echo "    1) Full test     (accurate speed: 15 pings, 3.5s, 4 streams)"
+                echo "    2) Quick test    (faster benchmark: 8 pings, 1.6s, 2 streams)"
+                echo ""
+                while true; do
+                    ask sub_mode "Custom test speed" "1"
+                    case "$sub_mode" in
+                        1) mode="full"; break ;;
+                        2) mode="quick"; break ;;
+                        *) warn "Please choose 1 or 2." ;;
+                    esac
+                done
+            fi
             echo ""
             cf_domain="" cf_port="443" cf_edge="" cf_origin="8443" only_ids=""
             ask cf_choice "Also test xhttps via Cloudflare CDN? (y/n)" "n"
@@ -4600,9 +4614,9 @@ linktest_menu() {
                 done
                 ask_num_range cf_origin "Origin listen port on THIS server" 8443 1 65535
             fi
-            if [ "$mode" = "custom" ]; then
+            if [ "$custom_mode" = "true" ]; then
                 [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
-                local -a pick_args=(pick)
+                local -a pick_args=(pick --mode "$mode")
                 if [ -n "$cf_domain" ] && [ -n "$cf_edge" ]; then
                     pick_args+=(--with-cf)
                 fi
@@ -4612,7 +4626,6 @@ linktest_menu() {
                     warn "Protocol selection cancelled."
                     return 0
                 fi
-                mode="full"
             fi
             linktest_probe "$link" "$mode" "$cf_domain" "$cf_port" "$cf_edge" "$cf_origin" "$only_ids" ;;
         0|"") return 0 ;;
