@@ -8,16 +8,110 @@ OFFLINE_RUNTIME_SHA256="4a330bd6b3a5a1e2f2c397c13d113c4b989a941fe59e1a8c8ebd463e
 OFFLINE_RUNTIME_FILES='{"ld-linux-x86-64.so.2":"41daf7836f7fce21a40ca63a00c5caf21b05a35a76ccc075d86f1716212cdf01","libBrokenLocale.so.1":"cd8b8d5ab686d2bc9f323dd0ae6504a6bfd86156ec9e678efa7ac1857e3be9d7","libanl.so.1":"29bb120cd7e124602be9db4dd76bdf63d698d9e28547024042f96ddebb695730","libc.so.6":"b2cf6c33b74d2f22543b7a469a75b538911e690f769d0b238843a49465b83793","libc_malloc_debug.so.0":"3be457f3e74a6aea73dab81ab9a0493693f7ecfe98f895615c59acdcd55083ed","libdl.so.2":"3eaaa4aefd9c28f3867c96a427c3cbec9191cb61c4c9d0a2cb4a765d66064499","libm.so.6":"3dd5511ae94785c9f921429b0f2b2f7aabb461b6f0e6de6dfdbef15f24bdfee6","libmemusage.so":"9240d8cfcabe80558d27d160f3727f6bdbb666a9314cc0059b93ce5cb9a8507a","libmvec.so.1":"44e31b0cd6dcb6f8147ffc820f51e7140c429a6e0e7724dd00ad0ea4d18f4f51","libnsl.so.1":"9e8d8d2da0389c857e68c999562550200231c77b0cb8407208d9976c9e6f2903","libnss_compat.so.2":"95b9179b7b0051a2b21814dbd98879f50d1fc33e5c1b4956f8e7c1b9a852ecc9","libnss_dns.so.2":"10c3e1560711a52e4ec36b1e3220ae1c43e9a1638f449c3734b71c113e331dbb","libnss_files.so.2":"18e1c21547f4b955ae8c08ae8460d7bf665ca74ace4af215678008cd764ffd67","libnss_hesiod.so.2":"e8eaed792623b84bb76a6a9bd5b3e0d4f2ba530e78be67af7532d090fe2b721a","libpcprofile.so":"47713092a67e7e2663ed7edaa8310c26db84d74bf5473996c76b149db77956e1","libpthread.so.0":"fbed9505adacada2abb37c6b43be2df6de81e742712c6025694ba48de62c7e78","libresolv.so.2":"7230adfc1d3676f2485bec78f2d5c916d6becb15bc554ff95901f46800215194","librt.so.1":"5f20d34fb3bb4d84b4edeb6ca11fa5b48c705207253741619acab7cc758185fb","libthread_db.so.1":"a11bca0edf692281aeb5f837e5647585fb63ae036f27b6182fa462207b821454","libutil.so.1":"ee98a316fe33727cf23cc81d3a7f9628350d6ef75e905c7b713e5f5e68e177dc"}'
 [[ "$(uname -s)" = Linux && "$(uname -m)" = x86_64 ]] || { echo "Linux amd64 is required." >&2; exit 1; }
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-MAGENTA='\033[0;35m'
-DIM='\033[2m'
-BOLD='\033[1m'
-NC='\033[0m'
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+CYAN=$'\033[0;36m'
+MAGENTA=$'\033[0;35m'
+BLUE=$'\033[0;34m'
+WHITE=$'\033[0;37m'
+DIM=$'\033[2m'
+BOLD=$'\033[1m'
+NC=$'\033[0m'
+
+UI_COLOR=1
+UI_256=0
+UI_UTF8=0
 if [ ! -t 1 ] || [ "${TERM:-dumb}" = dumb ] || [ -n "${NO_COLOR+x}" ]; then
-    RED='' GREEN='' YELLOW='' CYAN='' MAGENTA='' DIM='' BOLD='' NC=''
+    UI_COLOR=0
+    RED='' GREEN='' YELLOW='' CYAN='' MAGENTA='' BLUE='' WHITE='' DIM='' BOLD='' NC=''
+fi
+
+if [ "$UI_COLOR" -eq 1 ]; then
+    _tcolors=0
+    if command -v tput >/dev/null 2>&1; then
+        _tcolors=$(tput colors 2>/dev/null || echo 0)
+    fi
+    case "${TERM:-}" in
+        *256color*|*xterm*|*screen*|*tmux*|*kitty*|*alacritty*|*wezterm*|*foot*|*rxvt*)
+            [ "$_tcolors" -ge 256 ] 2>/dev/null && UI_256=1
+            [ -n "${COLORTERM:-}" ] && UI_256=1
+            case "${TERM:-}" in *256color*) UI_256=1 ;; esac
+            ;;
+    esac
+    [ -n "${COLORTERM:-}" ] && UI_256=1
+    unset _tcolors
+fi
+
+if [ "$UI_COLOR" -eq 0 ]; then
+    C_BORDER='' C_ACCENT='' C_ACCENT2='' C_GOLD='' C_OK='' C_WARN='' C_ERR='' C_MUTED='' C_TITLE='' C_WHITE=''
+    LOGO_D1='' LOGO_D2='' LOGO_D3='' LOGO_D4='' LOGO_D5='' LOGO_D6=''
+    LOGO_T1='' LOGO_T2='' LOGO_T3='' LOGO_T4='' LOGO_T5='' LOGO_T6=''
+elif [ "$UI_256" -eq 1 ]; then
+    C_BORDER=$'\033[38;5;60m'
+    C_ACCENT=$'\033[38;5;45m'
+    C_ACCENT2=$'\033[38;5;141m'
+    C_GOLD=$'\033[38;5;220m'
+    C_OK=$'\033[38;5;82m'
+    C_WARN=$'\033[38;5;214m'
+    C_ERR=$'\033[38;5;196m'
+    C_MUTED=$'\033[38;5;244m'
+    C_TITLE=$'\033[1;38;5;51m'
+    C_WHITE=$'\033[1;38;5;255m'
+    LOGO_D1=$'\033[1;38;5;51m'
+    LOGO_D2=$'\033[1;38;5;45m'
+    LOGO_D3=$'\033[1;38;5;39m'
+    LOGO_D4=$'\033[1;38;5;75m'
+    LOGO_D5=$'\033[1;38;5;135m'
+    LOGO_D6=$'\033[1;38;5;171m'
+    LOGO_T1=$'\033[1;38;5;255m'
+    LOGO_T2=$'\033[1;38;5;195m'
+    LOGO_T3=$'\033[1;38;5;159m'
+    LOGO_T4=$'\033[1;38;5;123m'
+    LOGO_T5=$'\033[1;38;5;87m'
+    LOGO_T6=$'\033[1;38;5;44m'
+else
+    C_BORDER=$'\033[0;36m'
+    C_ACCENT=$'\033[1;36m'
+    C_ACCENT2=$'\033[1;35m'
+    C_GOLD=$'\033[1;33m'
+    C_OK=$'\033[1;32m'
+    C_WARN=$'\033[1;33m'
+    C_ERR=$'\033[1;31m'
+    C_MUTED=$'\033[2m'
+    C_TITLE=$'\033[1;36m'
+    C_WHITE=$'\033[1;37m'
+    LOGO_D1=$'\033[1;36m'
+    LOGO_D2=$'\033[1;36m'
+    LOGO_D3=$'\033[1;34m'
+    LOGO_D4=$'\033[1;34m'
+    LOGO_D5=$'\033[1;35m'
+    LOGO_D6=$'\033[1;35m'
+    LOGO_T1=$'\033[1;37m'
+    LOGO_T2=$'\033[1;37m'
+    LOGO_T3=$'\033[1;36m'
+    LOGO_T4=$'\033[1;36m'
+    LOGO_T5=$'\033[0;36m'
+    LOGO_T6=$'\033[0;36m'
+fi
+
+_charmap=""
+command -v locale >/dev/null 2>&1 && _charmap=$(locale charmap 2>/dev/null || true)
+case "${_charmap}:${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *UTF-8*|*utf8*|*UTF8*) UI_UTF8=1 ;;
+esac
+unset _charmap
+
+if [ "$UI_UTF8" -eq 1 ]; then
+    BOX_TL='╭' BOX_TR='╮' BOX_BL='╰' BOX_BR='╯'
+    BOX_H='─' BOX_V='│' BOX_LT='├' BOX_RT='┤' BOX_DH='━'
+    SYM_OK='✓' SYM_WARN='!' SYM_ERR='✗' SYM_PTR='▸'
+    SYM_ON='●' SYM_ACT='◐' SYM_OFF='○' SYM_DIA='◆' SYM_STAR='★' SYM_SEP='·'
+else
+    BOX_TL='+' BOX_TR='+' BOX_BL='+' BOX_BR='+'
+    BOX_H='-' BOX_V='|' BOX_LT='+' BOX_RT='+' BOX_DH='='
+    SYM_OK='+' SYM_WARN='!' SYM_ERR='x' SYM_PTR='>'
+    SYM_ON='*' SYM_ACT='~' SYM_OFF='o' SYM_DIA='*' SYM_STAR='*' SYM_SEP='-'
 fi
 
 LAUNCHER="/usr/local/bin/DaggerLauncher"
@@ -68,21 +162,197 @@ PAQET_BLOCK="aes-128-gcm"
 PAQET_MTU="1350"
 PAQET_CONN="6"
 
+ui_width() {
+    local cols="${COLUMNS:-}"
+    if [ -z "$cols" ] && command -v tput >/dev/null 2>&1; then
+        cols=$(tput cols 2>/dev/null || echo 78)
+    fi
+    case "$cols" in
+        ''|*[!0-9]*) cols=78 ;;
+    esac
+    if [ "$cols" -lt 76 ]; then
+        printf '74\n'
+    elif [ "$cols" -gt 86 ]; then
+        printf '80\n'
+    else
+        printf '%d\n' "$((cols - 4))"
+    fi
+}
+
+ui_repeat() {
+    local ch="$1" count="$2" out="" i=0
+    [ "$count" -le 0 ] && return 0
+    while [ "$i" -lt "$count" ]; do
+        out+="$ch"
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
+ui_strip_ansi() {
+    local s="$1" out="" esc=$'\033'
+    while [[ "$s" == *"${esc}["* ]]; do
+        out+="${s%%"${esc}["*}"
+        s="${s#*"${esc}["}"
+        s="${s#*m}"
+    done
+    printf '%s' "${out}${s}"
+}
+
+ui_vis_len() {
+    local plain
+    plain=$(ui_strip_ansi "$1")
+    printf '%d' "${#plain}"
+}
+
+ui_pad_visible() {
+    local text="$1" target="$2" vlen pad
+    vlen=$(ui_vis_len "$text")
+    pad=$((target - vlen))
+    if [ "$pad" -gt 0 ]; then
+        printf '%s%s' "$text" "$(ui_repeat ' ' "$pad")"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+ui_box_top() {
+    local title="${1:-}" badge="${2:-}" w inner left_fill mid_fill right_fill t_len b_len
+    w=$(ui_width)
+    inner=$((w - 2))
+    if [ -n "$title" ] && [ -n "$badge" ]; then
+        local t_txt=" ${SYM_DIA} ${title} " b_txt=" ${badge} "
+        t_len=${#t_txt}
+        b_len=${#b_txt}
+        mid_fill=$((inner - 3 - t_len - b_len))
+        [ "$mid_fill" -lt 1 ] && mid_fill=1
+        printf '  %b%s%s%b%s%b%s%b%s%b%s%b\n' \
+            "$C_BORDER" "$BOX_TL" "$(ui_repeat "$BOX_H" 2)" \
+            "$C_TITLE" "$t_txt" \
+            "$C_BORDER" "$(ui_repeat "$BOX_H" "$mid_fill")" \
+            "$C_MUTED" "$b_txt" \
+            "$C_BORDER" "${BOX_H}${BOX_TR}" "$NC"
+    elif [ -n "$title" ]; then
+        local t_txt=" ${SYM_DIA} ${title} "
+        t_len=${#t_txt}
+        right_fill=$((inner - 2 - t_len))
+        [ "$right_fill" -lt 1 ] && right_fill=1
+        printf '  %b%s%s%b%s%b%s%s%b\n' \
+            "$C_BORDER" "$BOX_TL" "$(ui_repeat "$BOX_H" 2)" \
+            "$C_TITLE" "$t_txt" \
+            "$C_BORDER" "$(ui_repeat "$BOX_H" "$right_fill")" "$BOX_TR" "$NC"
+    else
+        printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_TL" "$(ui_repeat "$BOX_H" "$inner")" "$BOX_TR" "$NC"
+    fi
+}
+
+ui_box_sep() {
+    local title="${1:-}" w inner fill
+    w=$(ui_width)
+    inner=$((w - 2))
+    if [ -n "$title" ]; then
+        local t_txt=" ${title} "
+        fill=$((inner - 2 - ${#t_txt}))
+        [ "$fill" -lt 1 ] && fill=1
+        printf '  %b%s%s%b%s%b%s%s%b\n' \
+            "$C_BORDER" "$BOX_LT" "$(ui_repeat "$BOX_H" 2)" \
+            "$C_ACCENT2" "$t_txt" \
+            "$C_BORDER" "$(ui_repeat "$BOX_H" "$fill")" "$BOX_RT" "$NC"
+    else
+        printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_LT" "$(ui_repeat "$BOX_H" "$inner")" "$BOX_RT" "$NC"
+    fi
+}
+
+ui_box_bottom() {
+    local w inner
+    w=$(ui_width)
+    inner=$((w - 2))
+    printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_BL" "$(ui_repeat "$BOX_H" "$inner")" "$BOX_BR" "$NC"
+}
+
+ui_box_line() {
+    local content="${1:-}" w inner vlen pad
+    w=$(ui_width)
+    inner=$((w - 4))
+    vlen=$(ui_vis_len "$content")
+    pad=$((inner - vlen))
+    [ "$pad" -lt 0 ] && pad=0
+    printf '  %s%s%s %s%s %s%s%s\n' \
+        "$C_BORDER" "$BOX_V" "$NC" \
+        "$content" "$(ui_repeat ' ' "$pad")" \
+        "$C_BORDER" "$BOX_V" "$NC"
+}
+
+ui_box_center() {
+    local content="${1:-}" w inner vlen left_pad right_pad
+    w=$(ui_width)
+    inner=$((w - 4))
+    vlen=$(ui_vis_len "$content")
+    left_pad=$(( (inner - vlen) / 2 ))
+    [ "$left_pad" -lt 0 ] && left_pad=0
+    right_pad=$((inner - vlen - left_pad))
+    [ "$right_pad" -lt 0 ] && right_pad=0
+    printf '  %s%s%s %s%s%s %s%s%s\n' \
+        "$C_BORDER" "$BOX_V" "$NC" \
+        "$(ui_repeat ' ' "$left_pad")" "$content" "$(ui_repeat ' ' "$right_pad")" \
+        "$C_BORDER" "$BOX_V" "$NC"
+}
+
+ui_box_kv() {
+    local key="$1" val="$2" val_color="${3:-$C_WHITE}" kw="${4:-14}"
+    local k_fmt max_val vlen
+    k_fmt=$(printf '%-*s' "$kw" "$key")
+    max_val=$(( $(ui_width) - 4 - kw - 3 ))
+    vlen=${#val}
+    if [ "$max_val" -gt 8 ] && [ "$vlen" -gt "$max_val" ]; then
+        val="...${val:$((vlen - max_val + 3))}"
+    fi
+    ui_box_line "${C_MUTED}${k_fmt}${NC} ${C_BORDER}:${NC} ${val_color}${val}${NC}"
+}
+
+ui_accent_bar() {
+    local label="${1:-}" w
+    w=$(ui_width)
+    if [ -n "$label" ]; then
+        local txt=" ${SYM_DIA} ${label} "
+        local rest=$((w - 3 - ${#txt}))
+        [ "$rest" -lt 1 ] && rest=1
+        printf '  %b%s%b%s%b%s%b\n' "$C_ACCENT" "$(ui_repeat "$BOX_DH" 3)" "$C_TITLE" "$txt" "$C_ACCENT" "$(ui_repeat "$BOX_DH" "$rest")" "$NC"
+    else
+        printf '  %b%s%b\n' "$C_ACCENT" "$(ui_repeat "$BOX_DH" "$w")" "$NC"
+    fi
+}
+
 show_patch_notice() {
-    info "Patched By @CyberPatcher"
+    printf '  %b%s%b %bPatched By @CyberPatcher%b\n' "$C_ACCENT2" "$SYM_DIA" "$NC" "$C_MUTED" "$NC"
 }
 
 show_branding() {
-    show_patch_notice
+    printf '  %b%s DAGGER TUNNEL%b %bv5.0.0%b  %b|%b  %bPatched By @CyberPatcher%b\n' \
+        "$C_TITLE" "$SYM_DIA" "$NC" "$C_ACCENT" "$NC" "$C_MUTED" "$NC" "$C_ACCENT2" "$NC"
 }
 
-info()  { printf '  %s\n' "$*"; }
-ok()    { printf '%b  OK%b  %s\n' "$GREEN" "$NC" "$*"; }
-warn()  { printf '%b  !%b  %s\n' "$YELLOW" "$NC" "$*"; }
-step()  { printf '\n%b  %s%b\n' "$BOLD" "$*" "$NC"; }
+info()  { printf '  %b%s%b %s\n' "$C_MUTED" "$SYM_PTR" "$NC" "$*"; }
+ok()    { printf '  %b%s%b  %s\n' "$C_OK" "$SYM_OK" "$NC" "$*"; }
+warn()  { printf '  %b%s%b  %b%s%b\n' "$C_WARN" "$SYM_WARN" "$NC" "$YELLOW" "$*" "$NC"; }
+step()  { printf '\n  %b%s %s%b\n' "$C_TITLE" "$SYM_PTR" "$*" "$NC"; }
 
-error() { printf '%b  Error:%b %s\n' "$RED" "$NC" "$*" >&2; exit 1; }
-hr()    { show_branding; printf '\n%b  %s%b\n\n' "$BOLD" "$*" "$NC"; }
+error() {
+    if [ -t 2 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+        printf '  %b%s Error:%b %s\n' "$C_ERR" "$SYM_ERR" "$NC" "$*" >&2
+    else
+        printf '  x Error: %s\n' "$*" >&2
+    fi
+    exit 1
+}
+
+hr() {
+    echo ""
+    ui_box_top "DAGGER TUNNEL" "@CyberPatcher ${SYM_SEP} v5.0.0"
+    ui_box_line "${C_WHITE}${*}${NC}"
+    ui_box_bottom
+    echo ""
+}
 
 have_libpcap() {
     if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libpcap\.so'; then
@@ -152,9 +422,9 @@ ask() {
     local var="$1" prompt="$2" default="$3" input
     while true; do
         if [ -n "$default" ]; then
-            printf '%b  ?%b %s [%s]: ' "$CYAN" "$NC" "$prompt" "$default"
+            printf '  %b?%b  %b%s%b %b[%s]%b: ' "$C_ACCENT" "$NC" "$C_WHITE" "$prompt" "$NC" "$C_GOLD" "$default" "$NC"
         else
-            printf '%b  ?%b %s: ' "$CYAN" "$NC" "$prompt"
+            printf '  %b?%b  %b%s%b: ' "$C_ACCENT" "$NC" "$C_WHITE" "$prompt" "$NC"
         fi
         if ! read -r input; then
             printf '\n' >&2
@@ -255,8 +525,10 @@ ask_service_name() {
     CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${CONFIG_FMT}"
 
     echo ""
-    info "Service Name : ${SERVICE_NAME}"
-    info "Config File  : ${CONFIG}"
+    ui_box_top "Service Identity"
+    ui_box_kv "Service Name" "${SERVICE_NAME}" "$C_OK" 14
+    ui_box_kv "Config File" "${CONFIG}" "$C_MUTED" 14
+    ui_box_bottom
 }
 
 detect_server_public_ip() {
@@ -334,14 +606,22 @@ ask_server_public_ip() {
 
 ask_transport() {
     echo ""
-    echo -e "  ${BOLD}Transport${NC}"
-    local index=1 name
     QM_PROFILE=""
-    for name in tcp ws wss http https quantum quantum+ tun xhttp xhttps dc6 quantum-gaming nova quantom-paqet-x; do
-        printf '   %2d) %s
-' "$index" "$name"
-        index=$((index + 1))
-    done
+    ui_box_top "Select Transport Protocol" "1-14 or name"
+    ui_box_line "${C_ACCENT}Standard & Web / TLS${NC}"
+    ui_box_line "  ${C_GOLD} 1)${NC} ${C_WHITE}tcp${NC}            ${C_MUTED}Direct raw TCP${NC}       ${C_GOLD} 2)${NC} ${C_WHITE}ws${NC}      ${C_MUTED}WebSocket${NC}"
+    ui_box_line "  ${C_GOLD} 3)${NC} ${C_WHITE}wss${NC}            ${C_MUTED}WebSocket + TLS${NC}      ${C_GOLD} 4)${NC} ${C_WHITE}http${NC}    ${C_MUTED}HTTP mask${NC}"
+    ui_box_line "  ${C_GOLD} 5)${NC} ${C_WHITE}https${NC}          ${C_MUTED}HTTPS mask + TLS${NC}     ${C_GOLD} 9)${NC} ${C_WHITE}xhttp${NC}   ${C_MUTED}Split-HTTP${NC}"
+    ui_box_line "  ${C_GOLD}10)${NC} ${C_WHITE}xhttps${NC}         ${C_MUTED}Split-HTTP + TLS / Cloudflare CDN${NC}"
+    ui_box_sep
+    ui_box_line "${C_ACCENT2}Anti-DPI / High-Throughput / Raw${NC}"
+    ui_box_line "  ${C_GOLD} 6)${NC} ${C_WHITE}quantum${NC}        ${C_MUTED}Multi-carrier raw${NC}    ${C_GOLD} 7)${NC} ${C_WHITE}quantum+${NC} ${C_MUTED}UDP+knock${NC}"
+    ui_box_line "  ${C_GOLD}12)${NC} ${C_WHITE}quantum-gaming${NC} ${C_MUTED}Low-latency gaming${NC}   ${C_GOLD}13)${NC} ${C_WHITE}nova${NC}    ${C_MUTED}Fast stream${NC}"
+    ui_box_line "  ${C_GOLD}14)${NC} ${C_WHITE}quantom-paqet-x${NC} ${C_MUTED}Raw KCP/Pcap packet tunnel${NC}"
+    ui_box_sep
+    ui_box_line "${C_OK}Layer-3 & IPv6${NC}"
+    ui_box_line "  ${C_GOLD} 8)${NC} ${C_WHITE}tun${NC}            ${C_MUTED}L3 TUN (IPX/DCPI)${NC}    ${C_GOLD}11)${NC} ${C_WHITE}dc6${NC}     ${C_MUTED}IPv6 tunnel${NC}"
+    ui_box_bottom
     echo ""
     while true; do
         ask T_CHOICE "Transport" "1"
@@ -523,7 +803,10 @@ show_new_transport_summary() {
 ask_xhttp() {
     local side="$1"
     echo ""
-    echo -e "  ${BOLD}xhttp settings${NC}"
+    ui_box_top "xhttp Settings"
+    ui_box_line "${C_MUTED}Configure the HTTP path (must match the remote peer).${NC}"
+    ui_box_bottom
+    echo ""
     ask XHTTP_PATH "URL path  (must match the other side)" "/api/v2"
     case "$XHTTP_PATH" in
         /*) ;;
@@ -532,8 +815,12 @@ ask_xhttp() {
 
     if [ "$side" = "client" ]; then
         echo ""
-        echo -e "  ${BOLD}Upload mode${NC}"
-        printf '    1) auto\n    2) streaming\n    3) sequenced\n\n'
+        ui_box_top "Upload Mode" "1-3"
+        ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}auto${NC}       ${C_MUTED}(recommended - adaptive)${NC}"
+        ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}streaming${NC}  ${C_MUTED}(single stream-up)${NC}"
+        ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}sequenced${NC}  ${C_MUTED}(packet-up chunks)${NC}"
+        ui_box_bottom
+        echo ""
         while true; do
             ask XHTTP_MODE_CHOICE "Upload mode" "1"
             case "$XHTTP_MODE_CHOICE" in
@@ -790,10 +1077,11 @@ make_self_signed_cert() {
 
 ask_ssl_cert() {
     echo ""
-    echo -e "  ${BOLD}Certificate:${NC}"
-    echo "    1)  Self-signed"
-    echo "    2)  Let's Encrypt"
-    echo "    3)  Custom"
+    ui_box_top "TLS Certificate" "1-3"
+    ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}Self-signed${NC}    ${C_OK}(recommended - instant 10-yr cert)${NC}"
+    ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}Let's Encrypt${NC}  ${C_MUTED}(requires DNS + TCP port 80)${NC}"
+    ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}Custom${NC}         ${C_MUTED}(existing .pem / .crt & .key)${NC}"
+    ui_box_bottom
     echo ""
     while true; do
         ask SSL_CHOICE "Certificate" "1"
@@ -1090,13 +1378,21 @@ ask_channel_manual() {
 }
 
 switch_channel() {
-    hr "Offline build v5.0.0"
-    info "Pinned standalone build; upgrade both peers using a new reviewed bundle."
+    hr "Core Version & Bundle Info"
+    local pqv="not installed" lstatus="not installed"
+    [ -x "$LAUNCHER" ] && lstatus="installed (${LAUNCHER})"
     if [ -x "$PAQET_BIN" ]; then
-        local pqv
         pqv=$("$PAQET_BIN" version 2>/dev/null | awk '/^Version:/ {print $2; exit}')
-        [ -n "$pqv" ] && info "quantom-paqet-x : ${pqv} (${PAQET_BIN})"
+        pqv="${pqv:-installed} (${PAQET_BIN})"
     fi
+    ui_box_top "Pinned Offline Bundle" "v5.0.0 ${SYM_SEP} amd64"
+    ui_box_kv "Build Channel" "offline (pinned v5.0.0)" "$C_WHITE" 16
+    ui_box_kv "DaggerLauncher" "$lstatus" "$C_OK" 16
+    ui_box_kv "quantom-paqet-x" "$pqv" "$C_ACCENT" 16
+    ui_box_kv "Bundle Dir" "$BUNDLE_DIR" "$C_MUTED" 16
+    ui_box_sep
+    ui_box_line "${C_MUTED}Use the same reviewed bundle on BOTH peers for full compatibility.${NC}"
+    ui_box_bottom
 }
 
 ask_ports() {
@@ -1207,16 +1503,19 @@ CLIENT_CONN_POOL="6"
 ask_connection_pool() {
     local default_pool=6
     echo ""
-    echo -e "  ${BOLD}Connection Pool:${NC}"
+    ui_box_top "Connection Pool" "1-64"
+    ui_box_line "${C_MUTED}MINIMUM carriers per path (core keeps >= 3, scales up to 16).${NC}"
+    ui_box_line "${C_MUTED}Extra idle carriers close automatically after a few minutes.${NC}"
+    ui_box_bottom
     echo ""
-    info "This is the MINIMUM (the core keeps at least 3). Under load the server asks for more"
-    info "carriers by itself (up to 16) and idle extra ones are closed again after a few minutes."
     ask_num_range CLIENT_CONN_POOL "Minimum connections per path" "$default_pool" 1 64
 }
 
 ask_socks5() {
     echo ""
-    echo -e "  ${BOLD}Standalone SOCKS5 Proxy:${NC}"
+    ui_box_top "Standalone SOCKS5 Proxy" "Optional"
+    ui_box_line "${C_MUTED}Expose a local SOCKS5 proxy over this tunnel (default 127.0.0.1:6060).${NC}"
+    ui_box_bottom
     echo ""
     ask SOCKS5_CHOICE "Enable SOCKS5 proxy? (y/n)" "n"
     if [ "$SOCKS5_CHOICE" = "y" ] || [ "$SOCKS5_CHOICE" = "Y" ]; then
@@ -1250,7 +1549,13 @@ ask_num_range() {
 }
 
 ask_tun_encapsulation() {
-    printf '\n  TUN encapsulation\n    1) tcp\n    2) udp\n    3) icmp\n    4) gre\n    5) ipip\n    6) bip\n\n'
+    echo ""
+    ui_box_top "TUN Encapsulation Profile" "1-6"
+    ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}tcp${NC}   ${C_MUTED}TCP-framed IPX${NC}       ${C_GOLD}4)${NC} ${C_WHITE}gre${NC}   ${C_MUTED}GRE protocol 47${NC}"
+    ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}udp${NC}   ${C_MUTED}UDP-framed IPX${NC}       ${C_GOLD}5)${NC} ${C_WHITE}ipip${NC}  ${C_MUTED}IP-in-IP protocol 4${NC}"
+    ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}icmp${NC}  ${C_MUTED}ICMP echo tunnel${NC}     ${C_GOLD}6)${NC} ${C_WHITE}bip${NC}   ${C_MUTED}BIP encapsulation${NC}"
+    ui_box_bottom
+    echo ""
     while true; do
         ask TUN_PROFILE_CHOICE "Profile (match both ends)" 1
         case "$TUN_PROFILE_CHOICE" in
@@ -1441,11 +1746,12 @@ ask_paqet_network() {
     local side="$1" target_ip="${2:-1.1.1.1}"
     detect_paqet_network "$target_ip"
     echo ""
-    echo -e "  ${BOLD}Auto-detected Network (quantom-paqet-x)${NC}"
-    info "Interface   : ${PAQET_IFACE:-not found}"
-    info "Local IP    : ${PAQET_LOCAL_IP:-not found}"
-    info "Gateway IP  : ${PAQET_GW_IP:-on-link}"
-    info "Gateway MAC : ${PAQET_ROUTER_MAC:-not found}"
+    ui_box_top "Auto-detected Network (quantom-paqet-x)"
+    ui_box_kv "Interface" "${PAQET_IFACE:-not found}" "$C_WHITE" 14
+    ui_box_kv "Local IP" "${PAQET_LOCAL_IP:-not found}" "$C_ACCENT" 14
+    ui_box_kv "Gateway IP" "${PAQET_GW_IP:-on-link}" "$C_MUTED" 14
+    ui_box_kv "Gateway MAC" "${PAQET_ROUTER_MAC:-not found}" "$C_GOLD" 14
+    ui_box_bottom
     echo ""
 
     local use_auto="n"
@@ -1480,11 +1786,12 @@ ask_paqet_network() {
 ask_paqet_settings() {
     local side="$1" choice
     echo ""
-    echo -e "  ${BOLD}quantom-paqet-x KCP Settings${NC}"
-    echo "    1) normal  (conservative)"
-    echo "    2) fast    (balanced, recommended)"
-    echo "    3) fast2   (aggressive / lower latency)"
-    echo "    4) fast3   (most aggressive / lowest latency)"
+    ui_box_top "quantom-paqet-x KCP Mode" "1-4"
+    ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}normal${NC}  ${C_MUTED}conservative${NC}"
+    ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}fast${NC}    ${C_OK}(balanced, recommended)${NC}"
+    ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}fast2${NC}   ${C_MUTED}aggressive / lower latency${NC}"
+    ui_box_line "  ${C_GOLD}4)${NC} ${C_WHITE}fast3${NC}   ${C_MUTED}most aggressive / lowest latency${NC}"
+    ui_box_bottom
     echo ""
     while true; do
         ask choice "KCP mode (match both ends)" "2"
@@ -1498,12 +1805,11 @@ ask_paqet_settings() {
     done
 
     echo ""
-    echo "    1) aes-128-gcm (recommended)"
-    echo "    2) aes"
-    echo "    3) aes-128"
-    echo "    4) salsa20"
-    echo "    5) none"
-    echo "    6) null"
+    ui_box_top "quantom-paqet-x Encryption Cipher" "1-6"
+    ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}aes-128-gcm${NC}  ${C_OK}(recommended)${NC}    ${C_GOLD}4)${NC} ${C_WHITE}salsa20${NC}"
+    ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}aes${NC}                            ${C_GOLD}5)${NC} ${C_WHITE}none${NC}"
+    ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}aes-128${NC}                        ${C_GOLD}6)${NC} ${C_WHITE}null${NC}"
+    ui_box_bottom
     echo ""
     while true; do
         ask choice "Encryption cipher (match both ends)" "1"
@@ -3135,13 +3441,14 @@ start_service() {
 }
 
 show_install_result() {
-    show_branding
     echo ""
+    ui_box_top "Deployment Status" "$1"
     if [ "$SERVICE_STARTED" = "true" ]; then
-        echo -e "${GREEN}${BOLD}  $1 installed successfully.${NC}"
+        ui_box_line "${C_OK}${SYM_OK}  $1 installed and running successfully.${NC}"
     else
-        echo -e "${YELLOW}${BOLD}  $1 installed, but its service is not running. It retries by itself; see the logs above.${NC}"
+        ui_box_line "${C_WARN}${SYM_WARN}  $1 installed, but service is not active yet (auto-retrying).${NC}"
     fi
+    ui_box_bottom
 }
 
 list_services() {
@@ -3377,80 +3684,68 @@ install_server() {
 
     show_install_result Server
     echo ""
-    echo -e "  Service   : ${BOLD}${SERVICE_NAME}${NC}"
-    echo -e "  Channel   : ${BOLD}${CHANNEL}${NC}"
-    echo -e "  Version   : ${BOLD}${VERSION}${NC}"
-    echo -e "  Public IP : ${BOLD}${SERVER_PUBLIC_IP}${NC}"
-    echo -e "  Transport : ${BOLD}${TRANSPORT}${NC}"
-    echo -e "  Port      : ${BOLD}${PORT}${NC}"
+    ui_box_top "Server Summary" "${SERVICE_NAME}"
+    ui_box_kv "Service" "${SERVICE_NAME}" "$C_WHITE" 13
+    ui_box_kv "Channel" "${CHANNEL} (${VERSION})" "$C_MUTED" 13
+    ui_box_kv "Public IP" "${SERVER_PUBLIC_IP}" "$C_ACCENT" 13
+    ui_box_kv "Transport" "${TRANSPORT}${QM_PROFILE:+ (${QM_PROFILE})}" "$C_ACCENT2" 13
+    ui_box_kv "Port" "${PORT}" "$C_GOLD" 13
+    ui_box_kv "PSK" "${PSK}" "$C_OK" 13
+    ui_box_kv "Config" "${CONFIG}" "$C_MUTED" 13
+    if [ "${AUTO_RESTART_HOURS:-0}" -gt 0 ] 2>/dev/null; then
+        ui_box_kv "Schedule" "Every ${AUTO_RESTART_HOURS}h (at :00) + cache clear" "$C_GOLD" 13
+    fi
+    if [ "$SOCKS5_ENABLED" = "true" ]; then
+        ui_box_kv "SOCKS5" "${SOCKS5_BIND}" "$C_ACCENT" 13
+    fi
+    ui_box_kv "Logs" "journalctl -u ${SERVICE_NAME} -f" "$C_MUTED" 13
+    ui_box_bottom
+    echo ""
     show_new_transport_summary server
-    echo -e "  PSK       : ${BOLD}${PSK}${NC}"
-    [ "$TRANSPORT" = "ws"  ] && echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
+    [ "$TRANSPORT" = "ws"  ] && info "WS Path   : ${WS_PATH}"
     if [ "$TRANSPORT" = "wss" ]; then
-        echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
-        echo -e "  SSL Mode  : ${BOLD}${SSL_MODE}${NC}"
-        [ "$SSL_MODE" = "auto" ] && echo -e "  Domain    : ${BOLD}${DOMAIN}${NC}"
-        echo -e "  Cert      : ${BOLD}${CERT_FILE}${NC}"
-        echo -e "  Key       : ${BOLD}${KEY_FILE}${NC}"
+        info "WS Path   : ${WS_PATH}"
+        info "SSL Mode  : ${SSL_MODE}"
+        [ "$SSL_MODE" = "auto" ] && info "Domain    : ${DOMAIN}"
+        info "Cert      : ${CERT_FILE}"
+        info "Key       : ${KEY_FILE}"
     fi
     if [ "$TRANSPORT" = "http" ]; then
-        echo -e "  Fake Domain : ${BOLD}${HTTP_DOMAIN}${NC}"
-        echo -e "  Fake Path   : ${BOLD}${HTTP_PATH}${NC}"
+        info "Fake Domain : ${HTTP_DOMAIN}"
+        info "Fake Path   : ${HTTP_PATH}"
     fi
     if [ "$TRANSPORT" = "https" ]; then
-        echo -e "  Fake Domain : ${BOLD}${HTTP_DOMAIN}${NC}"
-        echo -e "  Fake Path   : ${BOLD}${HTTP_PATH}${NC}"
-        echo -e "  SSL Mode    : ${BOLD}${SSL_MODE}${NC}"
-        [ "$SSL_MODE" = "auto" ] && echo -e "  Domain      : ${BOLD}${DOMAIN}${NC}"
-        echo -e "  Cert        : ${BOLD}${CERT_FILE}${NC}"
-        echo -e "  Key         : ${BOLD}${KEY_FILE}${NC}"
+        info "Fake Domain : ${HTTP_DOMAIN}"
+        info "Fake Path   : ${HTTP_PATH}"
+        info "SSL Mode    : ${SSL_MODE}"
+        [ "$SSL_MODE" = "auto" ] && info "Domain      : ${DOMAIN}"
+        info "Cert        : ${CERT_FILE}"
+        info "Key         : ${KEY_FILE}"
     fi
     if [ "$TRANSPORT" = "quantum" ]; then
-        echo -e "  Interface : ${BOLD}auto-detect${NC}"
-        echo -e "  MTU       : ${BOLD}${QM_MTU}${NC}"
-        echo -e "  Block     : ${BOLD}${QM_BLOCK}${NC}"
-        if [ "${QM_PROFILE:-}" = gaming ]; then
-            echo -e "  Profile   : ${BOLD}gaming${NC}  ${DIM}(set it on both endpoints)${NC}"
-        fi
+        info "Interface : auto-detect | MTU ${QM_MTU} | Block ${QM_BLOCK}${QM_PROFILE:+ | Profile ${QM_PROFILE}}"
     fi
     show_firewall_note "$PORT"
     if [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
-        echo -e "  URL path  : ${BOLD}${XHTTP_PATH}${NC}  ${DIM}(the other side must use the same one)${NC}"
+        info "URL path  : ${XHTTP_PATH}  (the other side must use the same one)"
         if [ "$XHTTP_CDN" = "true" ]; then
-            echo -e "  Cloudflare: ${BOLD}on — this side dials OUT${NC}"
-            echo -e "  Domain    : ${BOLD}${XHTTP_CDN_HOST}${NC}  ${DIM}(this is what decides where traffic goes)${NC}"
-            echo -e "  CF port   : ${BOLD}${XHTTP_CDN_PORT}${NC}"
-            echo -e "  Edge IPs  : ${BOLD}${XHTTP_CDN_IPS}${NC}  ${DIM}(tried in this order)${NC}"
-            echo -e "  ${DIM}Nothing needs opening in this firewall — this side only dials out.${NC}"
-            echo -e "  ${DIM}The far side must be running and reachable through Cloudflare.${NC}"
+            info "Cloudflare: on — this side dials OUT (${XHTTP_CDN_HOST}:${XHTTP_CDN_PORT})"
+            info "Edge IPs  : ${XHTTP_CDN_IPS}"
+            info "Nothing needs opening in this firewall — this side only dials out."
         fi
         if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" != "true" ]; then
-            echo -e "  SSL Mode  : ${BOLD}${SSL_MODE}${NC}"
-            [ "$SSL_MODE" = "auto" ] && echo -e "  Domain    : ${BOLD}${DOMAIN}${NC}"
-            echo -e "  Cert      : ${BOLD}${CERT_FILE}${NC}"
+            info "SSL Mode  : ${SSL_MODE} | Cert: ${CERT_FILE}"
         fi
     fi
     if [ "$TRANSPORT" = "tun" ]; then
-        echo -e "  Encap     : ${BOLD}${TUN_ENCAP}${NC}"
-        echo -e "  Profile   : ${BOLD}${TUN_PROFILE}${NC}"
-        echo -e "  TUN Local : ${BOLD}${TUN_LOCAL_ADDR}${NC}"
-        echo -e "  TUN Peer  : ${BOLD}${TUN_REMOTE_ADDR}${NC}"
-        echo -e "  Wire IP   : ${BOLD}${TUN_LOCAL_IP} -> ${TUN_PEER_IP}${NC}"
-        echo -e "  Device    : ${BOLD}${TUN_NAME}${NC}"
+        info "TUN       : ${TUN_NAME} (${TUN_ENCAP}/${TUN_PROFILE}) ${TUN_LOCAL_ADDR} <-> ${TUN_REMOTE_ADDR}"
+        info "Wire IP   : ${TUN_LOCAL_IP} -> ${TUN_PEER_IP}"
     fi
     if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
-        echo -e "  Peer      : ${BOLD}${PAQET_PEER_IP}:${PORT}${NC}"
-        echo -e "  Interface : ${BOLD}${PAQET_IFACE}${NC} (${PAQET_LOCAL_IP})"
-        echo -e "  GW MAC    : ${BOLD}${PAQET_ROUTER_MAC}${NC}"
-        echo -e "  KCP       : ${BOLD}${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU} | conn ${PAQET_CONN}${NC}"
+        info "Peer      : ${PAQET_PEER_IP}:${PORT}"
+        info "Interface : ${PAQET_IFACE} (${PAQET_LOCAL_IP}) | GW MAC: ${PAQET_ROUTER_MAC}"
+        info "KCP       : ${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU} | conn ${PAQET_CONN}"
     fi
-    if [ "$SOCKS5_ENABLED" = "true" ]; then
-        echo -e "  SOCKS5    : ${BOLD}${SOCKS5_BIND}${NC}"
-    fi
-    echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
-    [ "${AUTO_RESTART_HOURS:-0}" -gt 0 ] 2>/dev/null && echo -e "  Schedule  : ${BOLD}Every ${AUTO_RESTART_HOURS}h (at :00) + cache clear${NC}"
-    echo ""
-    echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
     echo ""
     print_pair_command
 }
@@ -3627,56 +3922,42 @@ install_client() {
 
     show_install_result Client
     echo ""
-    echo -e "  Service   : ${BOLD}${SERVICE_NAME}${NC}"
-    echo -e "  Channel   : ${BOLD}${CHANNEL}${NC}"
-    echo -e "  Version   : ${BOLD}${VERSION}${NC}"
-    echo -e "  Transport : ${BOLD}${TRANSPORT}${NC}"
+    ui_box_top "Client Summary" "${SERVICE_NAME}"
+    ui_box_kv "Service" "${SERVICE_NAME}" "$C_WHITE" 13
+    ui_box_kv "Channel" "${CHANNEL} (${VERSION})" "$C_MUTED" 13
+    ui_box_kv "Transport" "${TRANSPORT}${QM_PROFILE:+ (${QM_PROFILE})}" "$C_ACCENT2" 13
     if [ "$TRANSPORT" = "tun" ]; then
-        echo -e "  Server    : ${BOLD}${TUN_PEER_IP}${NC}  ${DIM}(tun — no listen port)${NC}"
+        ui_box_kv "Server" "${TUN_PEER_IP} (tun — no listen port)" "$C_ACCENT" 13
     elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
-        echo -e "  Listener  : ${BOLD}0.0.0.0:${SERVER_PORT}${NC}  ${DIM}(${PAQET_IFACE} ${PAQET_LOCAL_IP})${NC}"
-        echo -e "  GW MAC    : ${BOLD}${PAQET_ROUTER_MAC}${NC}"
-        echo -e "  KCP       : ${BOLD}${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU}${NC}"
+        ui_box_kv "Listener" "0.0.0.0:${SERVER_PORT} (${PAQET_IFACE} ${PAQET_LOCAL_IP})" "$C_ACCENT" 13
+        ui_box_kv "GW MAC" "${PAQET_ROUTER_MAC}" "$C_GOLD" 13
+        ui_box_kv "KCP" "${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU}" "$C_WHITE" 13
     else
-        echo -e "  Server    : ${BOLD}${SERVER_IP}:${SERVER_PORT}${NC}"
+        ui_box_kv "Server" "${SERVER_IP}:${SERVER_PORT}" "$C_ACCENT" 13
     fi
+    ui_box_kv "PSK" "${PSK}" "$C_OK" 13
+    ui_box_kv "Config" "${CONFIG}" "$C_MUTED" 13
+    ui_box_kv "Logs" "journalctl -u ${SERVICE_NAME} -f" "$C_MUTED" 13
+    ui_box_bottom
+    echo ""
     show_new_transport_summary client
-    echo -e "  PSK       : ${BOLD}${PSK}${NC}"
-    [ "$TRANSPORT" = "ws"  ] && echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
-    if [ "$TRANSPORT" = "wss" ]; then
-        echo -e "  WS Path   : ${BOLD}${WS_PATH}${NC}"
-    fi
-    if [ "$TRANSPORT" = "http" ]; then
-        echo -e "  Fake Domain : ${BOLD}${HTTP_DOMAIN}${NC}"
-        echo -e "  Fake Path   : ${BOLD}${HTTP_PATH}${NC}"
-    fi
-    if [ "$TRANSPORT" = "https" ]; then
-        echo -e "  Fake Domain : ${BOLD}${HTTP_DOMAIN}${NC}"
-        echo -e "  Fake Path   : ${BOLD}${HTTP_PATH}${NC}"
+    [ "$TRANSPORT" = "ws"  ] && info "WS Path   : ${WS_PATH}"
+    [ "$TRANSPORT" = "wss" ] && info "WS Path   : ${WS_PATH}"
+    if [ "$TRANSPORT" = "http" ] || [ "$TRANSPORT" = "https" ]; then
+        info "Fake Domain : ${HTTP_DOMAIN} | Path: ${HTTP_PATH}"
     fi
     if [ "$TRANSPORT" = "quantum" ]; then
-        echo -e "  Interface : ${BOLD}auto-detect${NC}"
-        echo -e "  MTU       : ${BOLD}${QM_MTU}${NC}"
-        echo -e "  Block     : ${BOLD}${QM_BLOCK}${NC}"
-        if [ "${QM_PROFILE:-}" = gaming ]; then
-            echo -e "  Profile   : ${BOLD}gaming${NC}  ${DIM}(set it on both endpoints)${NC}"
-        fi
+        info "Interface : auto-detect | MTU ${QM_MTU} | Block ${QM_BLOCK}${QM_PROFILE:+ | Profile ${QM_PROFILE}}"
     fi
     if [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
-        echo -e "  URL path  : ${BOLD}${XHTTP_PATH}${NC}"
-        echo -e "  Upload    : ${BOLD}${XHTTP_MODE}${NC}"
+        info "URL path  : ${XHTTP_PATH} | Upload: ${XHTTP_MODE}"
         if [ "$XHTTP_CDN" = "true" ]; then
-            echo -e "  Route     : ${BOLD}Cloudflare — this side is the ORIGIN${NC}"
-            echo -e "  Waiting on: ${BOLD}0.0.0.0:${XHTTP_ORIGIN_PORT}${NC}"
-            echo ""
+            info "Route     : Cloudflare — this side is the ORIGIN (0.0.0.0:${XHTTP_ORIGIN_PORT})"
             warn "Point the proxied DNS record here and allow TCP ${XHTTP_ORIGIN_PORT}."
         else
-            echo -e "  Route     : ${BOLD}direct to the server${NC}"
+            info "Route     : direct to the server"
         fi
     fi
-    echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
-    echo ""
-    echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
     echo ""
 }
 
@@ -3717,11 +3998,11 @@ get_service_state() {
 
 format_service_badge() {
     case "$1" in
-        running)    printf '%b' "${GREEN}[running]${NC}   " ;;
-        activating) printf '%b' "${YELLOW}[activating]${NC}" ;;
-        stopping)   printf '%b' "${YELLOW}[stopping]${NC}  " ;;
-        failed)     printf '%b' "${RED}[failed]${NC}    " ;;
-        *)          printf '%b' "${RED}[stopped]${NC}   " ;;
+        running)    printf '%s' "${C_OK}${SYM_ON} running${NC}   " ;;
+        activating) printf '%s' "${C_WARN}${SYM_ACT} activating${NC}" ;;
+        stopping)   printf '%s' "${C_WARN}${SYM_ACT} stopping${NC}  " ;;
+        failed)     printf '%s' "${C_ERR}${SYM_ERR} failed${NC}    " ;;
+        *)          printf '%s' "${C_ERR}${SYM_OFF} stopped${NC}   " ;;
     esac
 }
 
@@ -4127,9 +4408,10 @@ ask_service_cron_restart() {
     cur_hours=$(get_service_cron_hours "$svc_name")
     AUTO_RESTART_HOURS=0
     echo ""
-    echo -e "  ${BOLD}Scheduled Cache-Clear & Auto-Restart (cron)${NC}"
-    echo -e "  ${DIM}Clears tunnel memory/buffers + OS page & route caches and restarts on the hour.${NC}"
-    echo -e "  ${DIM}Enter interval in hours (1-24, or 0 to disable).${NC}"
+    ui_box_top "Scheduled Cache-Clear & Auto-Restart" "cron"
+    ui_box_line "${C_MUTED}Clears tunnel memory + OS page & route caches, then restarts on :00.${NC}"
+    ui_box_line "${C_MUTED}Enter interval in hours (1-24), or 0 to disable auto-restart.${NC}"
+    ui_box_bottom
     echo ""
     ask_num_range AUTO_RESTART_HOURS "Auto-restart every (hours, 0=off)" "${cur_hours:-0}" 0 24
     if set_service_cron_restart "$svc_name" "$AUTO_RESTART_HOURS"; then
@@ -4248,22 +4530,23 @@ manage_service_menu() {
         cron_h=$(get_service_cron_hours "$svc_name")
         [ "${cron_h:-0}" -gt 0 ] 2>/dev/null && sched_txt="Every ${cron_h}h (at :00) + cache clear"
 
-        echo -e "  Status    : ${badge}"
-        echo -e "  Role      : ${BOLD}${role}${NC}"
-        echo -e "  Transport : ${BOLD}${transport}${NC}"
-        echo -e "  Endpoint  : ${BOLD}${endpoint}${NC}"
-        echo -e "  Config    : ${DIM}${cfg:-not found}${NC}"
-        echo -e "  Schedule  : ${BOLD}${sched_txt}${NC}"
+        ui_box_top "Service Inspector" "${svc_name}"
+        ui_box_line "${C_MUTED}Status    ${NC} ${C_BORDER}:${NC} ${badge}"
+        ui_box_kv "Role" "${role}" "$C_WHITE" 10
+        ui_box_kv "Transport" "${transport}" "$C_ACCENT2" 10
+        ui_box_kv "Endpoint" "${endpoint}" "$C_ACCENT" 10
+        ui_box_kv "Config" "${cfg:-not found}" "$C_MUTED" 10
+        ui_box_kv "Schedule" "${sched_txt}" "$C_GOLD" 10
+        ui_box_bottom
         echo ""
-        echo "    1)  View Logs        (recent logs for ${svc_name})"
-        echo "    2)  Live Logs        (follow logs for ${svc_name})"
-        echo "    3)  Edit Config"
-        echo "    4)  Restart"
-        echo "    5)  Start"
-        echo "    6)  Stop"
-        echo "    7)  Delete"
-        echo "    8)  Auto-Restart     (cron schedule + cache clear)"
-        echo "    0)  Back"
+        ui_box_top "Actions" "0-8"
+        ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}View Logs${NC}       ${C_MUTED}Recent logs${NC}     ${C_GOLD}5)${NC} ${C_WHITE}Start${NC}"
+        ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}Live Logs${NC}       ${C_MUTED}Follow stream${NC}   ${C_GOLD}6)${NC} ${C_WHITE}Stop${NC}"
+        ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}Edit Config${NC}     ${C_MUTED}Nano / Vim${NC}      ${C_GOLD}8)${NC} ${C_WHITE}Auto-Restart${NC} ${C_MUTED}(cron)${NC}"
+        ui_box_line "  ${C_GOLD}4)${NC} ${C_WHITE}Restart${NC}                         ${C_ERR}7)${NC} ${C_ERR}Delete Service${NC}"
+        ui_box_sep
+        ui_box_line "  ${C_MUTED}0) Back to Service List${NC}"
+        ui_box_bottom
         echo ""
         ask act "Action" ""
 
@@ -4370,7 +4653,8 @@ show_status() {
         hr "Service Status"
 
         local -a names=() states=() badges=() roles=() transports=() endpoints=()
-        local running_count=0 max_name=12 i svc sname st bdg meta r t ep idx
+        local running_count=0 max_name=12 i svc sname st bdg meta r t ep idx ep_disp
+        local svc_w tr_w ep_w box_inner row_str
 
         for svc in "${SERVICES[@]}"; do
             sname="${svc%.service}"
@@ -4387,15 +4671,35 @@ show_status() {
             endpoints+=("$ep")
             [ "${#sname}" -gt "$max_name" ] && max_name="${#sname}"
         done
-        [ "$max_name" -gt 28 ] && max_name=28
+        [ "$max_name" -gt 16 ] && max_name=16
+        svc_w="$max_name"
+        tr_w=15
+        box_inner=$(( $(ui_width) - 4 ))
+        ep_w=$((box_inner - 5 - svc_w - 2 - 12 - 2 - 6 - 2 - tr_w - 2))
+        [ "$ep_w" -lt 10 ] && ep_w=10
 
-        info "Services (${running_count}/${#SERVICES[@]} running):"
-        echo ""
+        ui_box_top "Registered Tunnels" "${running_count}/${#SERVICES[@]} running"
+        row_str=$(printf '%s%-3s  %-*s  %-12s  %-6s  %-*s  %s%s' \
+            "$C_MUTED" "#" "$svc_w" "SERVICE" "STATUS" "ROLE" "$tr_w" "TRANSPORT" "ENDPOINT" "$NC")
+        ui_box_line "$row_str"
+        ui_box_sep
         for i in "${!SERVICES[@]}"; do
-            printf '  %2d)  %-*s  %b  %-7s  %-16s  %s\n' \
-                "$((i+1))" "$max_name" "${names[$i]}" "${badges[$i]}" "${roles[$i]}" "${transports[$i]}" "${endpoints[$i]}"
+            local nm_d="${names[$i]}" tr_d="${transports[$i]}" ep_d="${endpoints[$i]}"
+            [ "${#nm_d}" -gt "$svc_w" ] && nm_d="${nm_d:0:$((svc_w - 2))}.."
+            [ "${#tr_d}" -gt "$tr_w" ] && tr_d="${tr_d:0:$((tr_w - 2))}.."
+            [ "${#ep_d}" -gt "$ep_w" ] && ep_d="${ep_d:0:$((ep_w - 3))}..."
+            row_str=$(printf '%s%2d)%s  %s%-*s%s  %s  %-6s  %s%-*s%s  %s%s%s' \
+                "$C_GOLD" "$((i+1))" "$NC" \
+                "$C_WHITE" "$svc_w" "$nm_d" "$NC" \
+                "${badges[$i]}" \
+                "${roles[$i]}" \
+                "$C_ACCENT" "$tr_w" "$tr_d" "$NC" \
+                "$C_MUTED" "$ep_d" "$NC")
+            ui_box_line "$row_str"
         done
-        echo "   0)  Back"
+        ui_box_sep
+        ui_box_line "  ${C_MUTED}0) Back to Main Menu   |   Select 1-${#SERVICES[@]} to inspect & manage${NC}"
+        ui_box_bottom
         echo ""
         ask idx "Select service" ""
 
@@ -4429,11 +4733,13 @@ uninstall() {
         return
     fi
 
-    echo "Installed services:"
+    ui_box_top "Installed Services" "${#SERVICES[@]} total"
     for i in "${!SERVICES[@]}"; do
-        echo "  $((i+1)))  ${SERVICES[$i]}"
+        ui_box_line "  ${C_GOLD}$((i+1)))${NC}  ${C_WHITE}${SERVICES[$i]}${NC}"
     done
-    echo "  a)  Remove ALL"
+    ui_box_sep
+    ui_box_line "  ${C_ERR}a)${NC}  ${C_ERR}Remove ALL services & configs${NC}"
+    ui_box_bottom
     echo ""
     ask IDX "Select number (or a)" ""
 
@@ -4477,13 +4783,19 @@ pick_service() {
         return 0
     fi
 
-    echo -e "  ${BOLD}Available services:${NC}"
-    local i svc sname st bdg meta r t ep max_name=12
+    local i svc sname st bdg meta r t ep max_name=12 svc_w tr_w ep_w box_inner row_str
     for svc in "${SERVICES[@]}"; do
         sname="${svc%.service}"
         [ "${#sname}" -gt "$max_name" ] && max_name="${#sname}"
     done
-    [ "$max_name" -gt 28 ] && max_name=28
+    [ "$max_name" -gt 16 ] && max_name=16
+    svc_w="$max_name"
+    tr_w=15
+    box_inner=$(( $(ui_width) - 4 ))
+    ep_w=$((box_inner - 5 - svc_w - 2 - 12 - 2 - 6 - 2 - tr_w - 2))
+    [ "$ep_w" -lt 10 ] && ep_w=10
+
+    ui_box_top "Available Services" "${#SERVICES[@]} found"
     for i in "${!SERVICES[@]}"; do
         svc="${SERVICES[$i]}"
         sname="${svc%.service}"
@@ -4491,9 +4803,18 @@ pick_service() {
         bdg=$(format_service_badge "$st")
         meta=$(describe_service_meta "$svc")
         IFS=$'\t' read -r r t ep <<< "$meta"
-        printf '    %2d)  %-*s  %b  %-7s  %-16s  %s\n' \
-            "$((i+1))" "$max_name" "$sname" "$bdg" "$r" "$t" "$ep"
+        [ "${#sname}" -gt "$svc_w" ] && sname="${sname:0:$((svc_w - 2))}.."
+        [ "${#t}" -gt "$tr_w" ] && t="${t:0:$((tr_w - 2))}.."
+        [ "${#ep}" -gt "$ep_w" ] && ep="${ep:0:$((ep_w - 3))}..."
+        row_str=$(printf '%s%2d)%s  %s%-*s%s  %s  %-6s  %s%-*s%s  %s%s%s' \
+            "$C_GOLD" "$((i+1))" "$NC" \
+            "$C_WHITE" "$svc_w" "$sname" "$NC" \
+            "$bdg" "$r" \
+            "$C_ACCENT" "$tr_w" "$t" "$NC" \
+            "$C_MUTED" "$ep" "$NC")
+        ui_box_line "$row_str"
     done
+    ui_box_bottom
     echo ""
     ask_num_range IDX "$prompt" 1 1 "${#SERVICES[@]}"
     PICKED_SVC="${SERVICES[$((IDX-1))]}"
@@ -4523,13 +4844,11 @@ service_control() {
     local st bdg
     st=$(get_service_state "$svc")
     bdg=$(format_service_badge "$st")
-    echo -e "  Selected : ${BOLD}${svc}${NC}   ${bdg}"
-    echo ""
-    echo "  1)  Restart"
-    echo "  2)  Stop"
-    echo "  3)  Start"
-    echo "  4)  Status"
-    echo "  0)  Back"
+    ui_box_top "Service Control" "${svc}"
+    ui_box_line "${C_MUTED}Selected${NC} ${C_BORDER}:${NC} ${C_WHITE}${svc}${NC}   ${bdg}"
+    ui_box_sep
+    ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}Restart${NC}     ${C_GOLD}2)${NC} ${C_WHITE}Stop${NC}     ${C_GOLD}3)${NC} ${C_WHITE}Start${NC}     ${C_GOLD}4)${NC} ${C_WHITE}Status${NC}     ${C_MUTED}0) Back${NC}"
+    ui_box_bottom
     echo ""
     ask ACT "Action" "1"
 
@@ -4856,14 +5175,13 @@ print_pair_command() {
     local pair_link
     pair_link=$(build_pair_link 2>/dev/null) || return 0
     [ -n "$pair_link" ] || return 0
-    echo -e "  ${CYAN}${BOLD}Auto-Setup on Foreign (Client) Server:${NC}"
-    echo -e "  ${DIM}Run ONE of these commands on the OTHER server to configure & start the matching Client automatically:${NC}"
-    echo ""
-    echo -e "  ${GREEN}# If dagger is already installed on the other server:${NC}"
-    echo -e "  ${BOLD}dagger --pair '${pair_link}'${NC}"
-    echo ""
-    echo -e "  ${GREEN}# Or on a fresh server (installs + configures in one step):${NC}"
-    echo -e "  ${BOLD}bash <(curl -fsSL https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/setup.sh) --pair '${pair_link}'${NC}"
+    ui_accent_bar "Auto-Setup on Foreign (Client) Server"
+    printf '  %sRun ONE of these commands on the OTHER server to configure & start Client:%s\n\n' "$C_MUTED" "$NC"
+    printf '  %s# If dagger is already installed on the other server:%s\n' "$C_OK" "$NC"
+    printf '  %sdagger --pair \x27%s\x27%s\n\n' "$C_WHITE" "$pair_link" "$NC"
+    printf '  %s# Or on a fresh server (installs + configures in one step):%s\n' "$C_OK" "$NC"
+    printf '  %sbash <(curl -fsSL https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/setup.sh) --pair \x27%s\x27%s\n' "$C_WHITE" "$pair_link" "$NC"
+    ui_accent_bar
     echo ""
 }
 
@@ -5030,16 +5348,20 @@ PY
 
     show_install_result Server
     echo ""
-    echo -e "  Service   : ${BOLD}${SERVICE_NAME}${NC}"
-    echo -e "  Public IP : ${BOLD}${SERVER_PUBLIC_IP}${NC}"
-    echo -e "  Transport : ${BOLD}${TEST_LABEL}${NC}"
-    echo -e "  Port      : ${BOLD}${PORT}${NC}"
-    echo -e "  PSK       : ${BOLD}${PSK}${NC}"
-    show_firewall_note "$PORT"
-    echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
-    [ "${AUTO_RESTART_HOURS:-0}" -gt 0 ] 2>/dev/null && echo -e "  Schedule  : ${BOLD}Every ${AUTO_RESTART_HOURS}h (at :00) + cache clear${NC}"
+    ui_box_top "Auto-Setup Server Summary" "${SERVICE_NAME}"
+    ui_box_kv "Service" "${SERVICE_NAME}" "$C_WHITE" 13
+    ui_box_kv "Public IP" "${SERVER_PUBLIC_IP}" "$C_ACCENT" 13
+    ui_box_kv "Transport" "${TEST_LABEL}" "$C_ACCENT2" 13
+    ui_box_kv "Port" "${PORT}" "$C_GOLD" 13
+    ui_box_kv "PSK" "${PSK}" "$C_OK" 13
+    ui_box_kv "Config" "${CONFIG}" "$C_MUTED" 13
+    if [ "${AUTO_RESTART_HOURS:-0}" -gt 0 ] 2>/dev/null; then
+        ui_box_kv "Schedule" "Every ${AUTO_RESTART_HOURS}h (at :00) + cache clear" "$C_GOLD" 13
+    fi
+    ui_box_kv "Logs" "journalctl -u ${SERVICE_NAME} -f" "$C_MUTED" 13
+    ui_box_bottom
     echo ""
-    echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
+    show_firewall_note "$PORT"
     echo ""
     print_pair_command
 }
@@ -5196,12 +5518,13 @@ PY
 
     show_install_result Client
     echo ""
-    echo -e "  Service   : ${BOLD}${SERVICE_NAME}${NC}"
-    echo -e "  Transport : ${BOLD}${TRANSPORT}${NC}"
-    echo -e "  Server    : ${BOLD}${SERVER_IP}:${SERVER_PORT}${NC}"
-    echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
-    echo ""
-    echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
+    ui_box_top "Auto-Paired Client Summary" "${SERVICE_NAME}"
+    ui_box_kv "Service" "${SERVICE_NAME}" "$C_WHITE" 13
+    ui_box_kv "Transport" "${TRANSPORT}${QM_PROFILE:+ (${QM_PROFILE})}" "$C_ACCENT2" 13
+    ui_box_kv "Server" "${SERVER_IP}:${SERVER_PORT}" "$C_ACCENT" 13
+    ui_box_kv "Config" "${CONFIG}" "$C_MUTED" 13
+    ui_box_kv "Logs" "journalctl -u ${SERVICE_NAME} -f" "$C_MUTED" 13
+    ui_box_bottom
     echo ""
 }
 
@@ -5252,16 +5575,20 @@ PY
 ) || choices=""
         if [ -n "$choices" ]; then
             echo ""
-            echo -e "  ${CYAN}${BOLD}Setup the winning protocol on THIS server now?${NC}"
-            echo ""
+            ui_box_top "Deploy Winning Protocol on THIS Server?" "Optional"
             local -a pick_keys=()
-            local i=1 key title lbl down up avg jit
+            local i=1 key title lbl down up avg jit row_str
             while IFS=$'\t' read -r key title lbl down up avg jit; do
                 pick_keys+=("$key")
-                printf '    %d) %-17s : %s  (Down %s Mbps | Up %s Mbps | Ping %s ms)\n' "$i" "$title" "$lbl" "$down" "$up" "$avg"
+                row_str=$(printf '  %s%d)%s %s%-16s%s : %s%-16s%s %s(D:%s U:%s Mbps | %s ms)%s' \
+                    "$C_GOLD" "$i" "$NC" "$C_ACCENT" "$title" "$NC" "$C_WHITE" "$lbl" "$NC" \
+                    "$C_MUTED" "$down" "$up" "$avg" "$NC")
+                ui_box_line "$row_str"
                 i=$((i + 1))
             done <<< "$choices"
-            echo "    0) Back to menu without installing"
+            ui_box_sep
+            ui_box_line "  ${C_MUTED}0) Back to menu without installing${NC}"
+            ui_box_bottom
             echo ""
             local sel
             ask sel "Choice" "1"
@@ -5292,13 +5619,14 @@ linktest_probe() {
 }
 
 linktest_menu() {
-    hr "Tester"
-    info "Real end-to-end test of ALL DaggerConnect transports between two servers."
-    info "Run Server on the first server to generate a Test Link, then paste it on Client."
-    echo ""
-    echo "    1) Server   (generate a Test Link and wait for Client)"
-    echo "    2) Client   (paste the Test Link and test all protocols)"
-    echo "    0) Back"
+    hr "End-to-End Tunnel Tester"
+    ui_box_top "Tunnel Benchmark Suite" "20 transports"
+    ui_box_line "${C_MUTED}Real speed, ping, jitter & stability test between Server and Client.${NC}"
+    ui_box_sep
+    ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}Server${NC}  ${C_MUTED}Generate Test Link & wait for Client${NC}"
+    ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}Client${NC}  ${C_MUTED}Paste Test Link & benchmark protocols${NC}"
+    ui_box_line "  ${C_MUTED}0) Back${NC}"
+    ui_box_bottom
     echo ""
     local c link mode_choice mode custom_mode="false" sub_mode="" only_ids cf_choice cf_domain cf_port cf_edge cf_origin
     ask c "Choice" ""
@@ -5312,9 +5640,11 @@ linktest_menu() {
                 warn "Invalid link. Copy the full dc-test://... link from the Server."
             done
             echo ""
-            echo "    1) Full test     (all protocols + real download/upload speed, ~2-3 min)"
-            echo "    2) Quick test    (all protocols, faster benchmark, ~1 min)"
-            echo "    3) Custom test   (select specific protocols with arrow keys & compare)"
+            ui_box_top "Benchmark Mode" "1-3"
+            ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}Full test${NC}    ${C_MUTED}All protocols + speed (~2-3 min)${NC}"
+            ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}Quick test${NC}   ${C_MUTED}All protocols, faster (~1 min)${NC}"
+            ui_box_line "  ${C_GOLD}3)${NC} ${C_WHITE}Custom test${NC}  ${C_ACCENT}Arrow-key TUI to pick specific protocols${NC}"
+            ui_box_bottom
             echo ""
             while true; do
                 ask mode_choice "Choice" "1"
@@ -5327,8 +5657,10 @@ linktest_menu() {
             done
             if [ "$custom_mode" = "true" ]; then
                 echo ""
-                echo "    1) Full test     (accurate speed: 15 pings, 3.5s, 4 streams)"
-                echo "    2) Quick test    (faster benchmark: 8 pings, 1.6s, 2 streams)"
+                ui_box_top "Custom Test Speed" "1-2"
+                ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}Full test${NC}   ${C_MUTED}Accurate speed (15 pings, 3.5s, 4 streams)${NC}"
+                ui_box_line "  ${C_GOLD}2)${NC} ${C_WHITE}Quick test${NC}  ${C_MUTED}Faster benchmark (8 pings, 1.6s, 2 streams)${NC}"
+                ui_box_bottom
                 echo ""
                 while true; do
                     ask sub_mode "Custom test speed" "1"
@@ -5372,40 +5704,93 @@ linktest_menu() {
 }
 
 show_banner() {
-    show_patch_notice
-    info "Telegram: @CyberPatcher | UI v5.0.0 | Build v5.0.0 | amd64"
+    local dash_ip="" svc_total=0 svc_running=0 svc s_state
+    local svc_pill core_pill paqet_pill
+
+    dash_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") {print $(i+1); exit}}' || true)
+    [ -z "$dash_ip" ] && dash_ip="local"
+
+    while IFS= read -r svc; do
+        [ -n "$svc" ] || continue
+        svc_total=$((svc_total + 1))
+        s_state=$(systemctl is-active "$svc" 2>/dev/null || true)
+        [ "$s_state" = "active" ] && svc_running=$((svc_running + 1))
+    done < <(list_services 2>/dev/null || true)
+
+    if [ "$svc_total" -eq 0 ]; then
+        svc_pill="${C_MUTED}${SYM_OFF} 0/0${NC}"
+    elif [ "$svc_running" -eq "$svc_total" ]; then
+        svc_pill="${C_OK}${SYM_ON} ${svc_running}/${svc_total}${NC}"
+    else
+        svc_pill="${C_WARN}${SYM_ACT} ${svc_running}/${svc_total}${NC}"
+    fi
+
+    if [ -x "$LAUNCHER" ]; then
+        core_pill="${C_OK}${SYM_OK}${NC}"
+    else
+        core_pill="${C_MUTED}${SYM_OFF}${NC}"
+    fi
+    if [ -x "$PAQET_BIN" ]; then
+        paqet_pill="${C_OK}${SYM_OK}${NC}"
+    else
+        paqet_pill="${C_MUTED}${SYM_OFF}${NC}"
+    fi
+
     echo ""
-    echo -e "  ${CYAN}${BOLD}DaggerConnect Installer v5${NC}  -  @DaggerConnect"
-    echo ""
+    ui_box_top "CONTROL PANEL" "v5.0.0 ${SYM_SEP} amd64"
+    if [ "$UI_UTF8" -eq 1 ]; then
+        ui_box_center "${LOGO_D1}██████╗ ${NC}${LOGO_D2} █████╗  ${NC}${LOGO_D3} ██████╗ ${NC}${LOGO_D4} ██████╗ ${NC}${LOGO_D5}███████╗${NC}${LOGO_D6}██████╗ ${NC}"
+        ui_box_center "${LOGO_D1}██╔══██╗${NC}${LOGO_D2}██╔══██╗ ${NC}${LOGO_D3}██╔════╝ ${NC}${LOGO_D4}██╔════╝ ${NC}${LOGO_D5}██╔════╝${NC}${LOGO_D6}██╔══██╗${NC}"
+        ui_box_center "${LOGO_D1}██║  ██║${NC}${LOGO_D2}███████║ ${NC}${LOGO_D3}██║  ███╗${NC}${LOGO_D4}██║  ███╗${NC}${LOGO_D5}█████╗  ${NC}${LOGO_D6}██████╔╝${NC}"
+        ui_box_center "${LOGO_D1}██║  ██║${NC}${LOGO_D2}██╔══██║ ${NC}${LOGO_D3}██║   ██║${NC}${LOGO_D4}██║   ██║${NC}${LOGO_D5}██╔══╝  ${NC}${LOGO_D6}██╔══██╗${NC}"
+        ui_box_center "${LOGO_D1}██████╔╝${NC}${LOGO_D2}██║  ██║ ${NC}${LOGO_D3}╚██████╔╝${NC}${LOGO_D4}╚██████╔╝${NC}${LOGO_D5}███████╗${NC}${LOGO_D6}██║  ██║${NC}"
+        ui_box_center "${LOGO_D1}╚═════╝ ${NC}${LOGO_D2}╚═╝  ╚═╝ ${NC}${LOGO_D3} ╚═════╝ ${NC}${LOGO_D4} ╚═════╝ ${NC}${LOGO_D5}╚══════╝${NC}${LOGO_D6}╚═╝  ╚═╝${NC}"
+        ui_box_center "${LOGO_T1}████████╗${NC}${LOGO_T2}██╗   ██╗${NC}${LOGO_T3}███╗   ██╗${NC}${LOGO_T4}███╗   ██╗${NC}${LOGO_T5}███████╗${NC}${LOGO_T6}██╗     ${NC}"
+        ui_box_center "${LOGO_T1}╚══██╔══╝${NC}${LOGO_T2}██║   ██║${NC}${LOGO_T3}████╗  ██║${NC}${LOGO_T4}████╗  ██║${NC}${LOGO_T5}██╔════╝${NC}${LOGO_T6}██║     ${NC}"
+        ui_box_center "${LOGO_T1}   ██║   ${NC}${LOGO_T2}██║   ██║${NC}${LOGO_T3}██╔██╗ ██║${NC}${LOGO_T4}██╔██╗ ██║${NC}${LOGO_T5}█████╗  ${NC}${LOGO_T6}██║     ${NC}"
+        ui_box_center "${LOGO_T1}   ██║   ${NC}${LOGO_T2}██║   ██║${NC}${LOGO_T3}██║╚██╗██║${NC}${LOGO_T4}██║╚██╗██║${NC}${LOGO_T5}██╔══╝  ${NC}${LOGO_T6}██║     ${NC}"
+        ui_box_center "${LOGO_T1}   ██║   ${NC}${LOGO_T2}╚██████╔╝${NC}${LOGO_T3}██║ ╚████║${NC}${LOGO_T4}██║ ╚████║${NC}${LOGO_T5}███████╗${NC}${LOGO_T6}███████╗${NC}"
+        ui_box_center "${LOGO_T1}   ╚═╝   ${NC}${LOGO_T2} ╚═════╝ ${NC}${LOGO_T3}╚═╝  ╚═══╝${NC}${LOGO_T4}╚═╝  ╚═══╝${NC}${LOGO_T5}╚══════╝${NC}${LOGO_T6}╚══════╝${NC}"
+    else
+        ui_box_center "${LOGO_D1} ___   ${NC}${LOGO_D2}  _   ${NC}${LOGO_D3} ___  ${NC}${LOGO_D4} ___  ${NC}${LOGO_D5}___ ${NC}${LOGO_D6}___  ${NC}"
+        ui_box_center "${LOGO_D1}|   \\  ${NC}${LOGO_D2} /_\\  ${NC}${LOGO_D3}/ __| ${NC}${LOGO_D4}/ __| ${NC}${LOGO_D5}| __|${NC}${LOGO_D6}| _ \\ ${NC}"
+        ui_box_center "${LOGO_D1}| |) | ${NC}${LOGO_D2}/ _ \\ ${NC}${LOGO_D3}| (_ |${NC}${LOGO_D4}| (_ |${NC}${LOGO_D5}| _| ${NC}${LOGO_D6}|   / ${NC}"
+        ui_box_center "${LOGO_D1}|___/  ${NC}${LOGO_D2}/_/ \\_\\${NC}${LOGO_D3}\\___| ${NC}${LOGO_D4}\\___| ${NC}${LOGO_D5}|___|${NC}${LOGO_D6}|_|_\\ ${NC}"
+        ui_box_center "${LOGO_T1} _____ ${NC}${LOGO_T2}_   _ ${NC}${LOGO_T3}_  _ ${NC}${LOGO_T4}_  _ ${NC}${LOGO_T5}___ ${NC}${LOGO_T6}_    ${NC}"
+        ui_box_center "${LOGO_T1}|_   _|${NC}${LOGO_T2}| | | |${NC}${LOGO_T3}| \\| |${NC}${LOGO_T4}| \\| |${NC}${LOGO_T5}| __|${NC}${LOGO_T6}| |   ${NC}"
+        ui_box_center "${LOGO_T1}  | |  ${NC}${LOGO_T2}| |_| |${NC}${LOGO_T3}| .\` |${NC}${LOGO_T4}| .\` |${NC}${LOGO_T5}| _| ${NC}${LOGO_T6}| |__ ${NC}"
+        ui_box_center "${LOGO_T1}  |_|  ${NC}${LOGO_T2} \\___/ ${NC}${LOGO_T3}|_|\\_|${NC}${LOGO_T4}|_|\\_|${NC}${LOGO_T5}|___|${NC}${LOGO_T6}|____|${NC}"
+    fi
+    ui_box_sep
+    ui_box_center "${C_ACCENT2}${SYM_DIA} Patched By @CyberPatcher${NC}  ${C_MUTED}|${NC}  ${C_ACCENT}UI v5.0.0${NC}  ${C_MUTED}|${NC}  ${C_WHITE}Offline${NC}  ${C_MUTED}|${NC}  ${C_ACCENT2}@DaggerConnect${NC}"
+    ui_box_center "${C_MUTED}IPv4:${NC} ${C_WHITE}${dash_ip}${NC}  ${C_MUTED}|${NC}  ${C_MUTED}Tunnels:${NC} ${svc_pill}  ${C_MUTED}|${NC}  ${C_MUTED}Core:${NC} ${core_pill}  ${C_MUTED}|${NC}  ${C_MUTED}Paqet:${NC} ${paqet_pill}"
+    ui_box_bottom
+}
+
+ui_menu_row() {
+    local left="$1" right="$2" w inner col_w
+    w=$(ui_width)
+    inner=$((w - 4))
+    col_w=$(( (inner - 3) / 2 ))
+    ui_box_line "$(ui_pad_visible "$left" "$col_w") ${C_BORDER}${BOX_V}${NC} $(ui_pad_visible "$right" "$col_w")"
 }
 
 show_menu() {
-    echo -e "${BOLD}  Select an option:${NC}"
     echo ""
-    echo -e "  ${BOLD}Install${NC}"
-    echo "    1)  Install Server"
-    echo "    2)  Install Client"
+    ui_box_top "Command Center" "Select 0-12"
+    ui_menu_row "${C_ACCENT}${SYM_DIA} DEPLOY${NC}"                                        "${C_GOLD}${SYM_STAR} DIAGNOSE${NC}"
+    ui_menu_row "  ${C_GOLD}[ 1]${NC} ${C_WHITE}Install Server${NC}  ${C_MUTED}(Entry)${NC}"  "  ${C_GOLD}[11]${NC} ${C_WHITE}Tunnel Tester${NC}   ${C_ACCENT}(20 protos)${NC}"
+    ui_menu_row "  ${C_GOLD}[ 2]${NC} ${C_WHITE}Install Client${NC}  ${C_MUTED}(Exit)${NC}"   "${C_ACCENT2}${SYM_DIA} SYSTEM${NC}"
+    ui_menu_row "${C_ACCENT}${SYM_DIA} MANAGE${NC}"                                        "  ${C_GOLD}[ 8]${NC} ${C_WHITE}Remove Service${NC}"
+    ui_menu_row "  ${C_GOLD}[ 3]${NC} ${C_WHITE}Service Status${NC}  ${C_MUTED}(Panel)${NC}"  "  ${C_GOLD}[ 9]${NC} ${C_WHITE}Core Version${NC}"
+    ui_menu_row "  ${C_GOLD}[ 4]${NC} ${C_WHITE}Service Control${NC}"                         "  ${C_GOLD}[10]${NC} ${C_WHITE}Reinstall Core${NC}"
+    ui_menu_row "  ${C_GOLD}[ 5]${NC} ${C_WHITE}Edit Config${NC}"                             "  ${C_GOLD}[12]${NC} ${C_WHITE}Update Panel & Core${NC}"
+    ui_menu_row "${C_ACCENT}${SYM_DIA} LOGS${NC}"                                          "${C_MUTED}${SYM_DIA} SESSION${NC}"
+    ui_menu_row "  ${C_GOLD}[ 6]${NC} ${C_WHITE}Recent Logs${NC}     ${C_MUTED}(Last 80)${NC}" "  ${C_ERR}[ 0]${NC} ${C_MUTED}Exit Panel${NC}"
+    ui_menu_row "  ${C_GOLD}[ 7]${NC} ${C_WHITE}Live Logs${NC}       ${C_MUTED}(Follow)${NC}"  ""
+    ui_box_bottom
     echo ""
-    echo -e "  ${BOLD}Manage${NC}"
-    echo "    3)  Service Status"
-    echo "    4)  Service Control"
-    echo "    5)  Edit Config"
-    echo ""
-    echo -e "  ${BOLD}Logs${NC}"
-    echo "    6)  Recent Logs"
-    echo "    7)  Live Logs"
-    echo ""
-    echo -e "  ${BOLD}Diagnose${NC}"
-    echo "   11)  Tester (which tunnel works best between two servers)"
-    echo ""
-    echo -e "  ${BOLD}Other${NC}"
-    echo "    8)  Remove"
-    echo "    9)  Core Version"
-    echo "   10)  Reinstall bundled core"
-    echo "   12)  Update Panel & Core (GitHub)"
-    echo "    0)  Exit"
-    echo ""
-    ask CHOICE "Choice" ""
+    ask CHOICE "Select option [0-12]" ""
 }
 
 run_action() {
@@ -5415,7 +5800,7 @@ run_action() {
 
 pause() {
     echo ""
-    printf '  Press Enter to return: '
+    printf '  %s%s%s Press %s[Enter]%s to return: ' "$C_ACCENT" "$SYM_PTR" "$NC" "$C_WHITE" "$NC"
     read -r _ || exit 130
 }
 
@@ -5452,7 +5837,7 @@ while true; do
         10) run_action update_launcher ;;
         11) run_action linktest_menu ;;
         12) update_panel ;;
-        0) echo -e "\n  ${CYAN}Bye.${NC}\n"; exit 0 ;;
+        0) echo ""; ok "Goodbye from Dagger Tunnel."; echo ""; exit 0 ;;
         *) warn "Invalid choice: ${CHOICE}" ;;
     esac
 

@@ -32,13 +32,130 @@ GREEN = "\033[0;32m"
 YELLOW = "\033[1;33m"
 CYAN = "\033[0;36m"
 NC = "\033[0m"
-if not sys.stdout.isatty() or os.environ.get("TERM") == "dumb" or "NO_COLOR" in os.environ:
+
+USE_COLOR = sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
+USE_256 = False
+if not USE_COLOR:
     BOLD = DIM = RED = GREEN = YELLOW = CYAN = NC = ""
+else:
+    term_val = os.environ.get("TERM", "")
+    if "256color" in term_val or os.environ.get("COLORTERM"):
+        USE_256 = True
+
+if not USE_COLOR:
+    C_BORDER = C_ACCENT = C_ACCENT2 = C_GOLD = C_OK = C_WARN = C_ERR = C_MUTED = C_TITLE = C_WHITE = ""
+elif USE_256:
+    C_BORDER = "\033[38;5;60m"
+    C_ACCENT = "\033[38;5;45m"
+    C_ACCENT2 = "\033[38;5;141m"
+    C_GOLD = "\033[38;5;220m"
+    C_OK = "\033[38;5;82m"
+    C_WARN = "\033[38;5;214m"
+    C_ERR = "\033[38;5;196m"
+    C_MUTED = "\033[38;5;244m"
+    C_TITLE = "\033[1;38;5;51m"
+    C_WHITE = "\033[1;38;5;255m"
+else:
+    C_BORDER = "\033[0;36m"
+    C_ACCENT = "\033[1;36m"
+    C_ACCENT2 = "\033[1;35m"
+    C_GOLD = "\033[1;33m"
+    C_OK = "\033[1;32m"
+    C_WARN = "\033[1;33m"
+    C_ERR = "\033[1;31m"
+    C_MUTED = "\033[2m"
+    C_TITLE = "\033[1;36m"
+    C_WHITE = "\033[1;37m"
+
+USE_UTF8 = "utf" in (getattr(sys.stdout, "encoding", None) or "").lower()
+if USE_UTF8:
+    B_TL, B_TR, B_BL, B_BR = "╭", "╮", "╰", "╯"
+    B_H, B_V, B_LT, B_RT, B_DH = "─", "│", "├", "┤", "━"
+    B_T_DN, B_T_UP, B_CROSS = "┬", "┴", "┼"
+    S_OK, S_WARN, S_ERR, S_PTR, S_DIA, S_STAR = "✓", "!", "✗", "▸", "◆", "★"
+else:
+    B_TL, B_TR, B_BL, B_BR = "+", "+", "+", "+"
+    B_H, B_V, B_LT, B_RT, B_DH = "-", "|", "+", "+", "="
+    B_T_DN, B_T_UP, B_CROSS = "+", "+", "+"
+    S_OK, S_WARN, S_ERR, S_PTR, S_DIA, S_STAR = "+", "!", "x", ">", "*", "*"
+
+ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def vis_len(text):
+    return len(ANSI_RE.sub("", text))
+
+
+def pad_vis(text, width):
+    pad = width - vis_len(text)
+    return text + (" " * pad if pad > 0 else "")
 
 
 def cprint(msg="", end="\n"):
     sys.stdout.write(msg + end)
     sys.stdout.flush()
+
+
+def ui_width():
+    cols = shutil.get_terminal_size((80, 24)).columns
+    if cols < 78:
+        return 76
+    if cols > 88:
+        return 84
+    return cols - 4
+
+
+def box_top(title="", badge="", width=None):
+    w = width or ui_width()
+    inner = w - 2
+    if title and badge:
+        t_txt = f" {S_DIA} {title} "
+        b_txt = f" {badge} "
+        mid = max(1, inner - 3 - len(t_txt) - len(b_txt))
+        cprint(f"  {C_BORDER}{B_TL}{B_H * 2}{C_TITLE}{t_txt}{C_BORDER}{B_H * mid}{C_MUTED}{b_txt}{C_BORDER}{B_H}{B_TR}{NC}")
+    elif title:
+        t_txt = f" {S_DIA} {title} "
+        right = max(1, inner - 2 - len(t_txt))
+        cprint(f"  {C_BORDER}{B_TL}{B_H * 2}{C_TITLE}{t_txt}{C_BORDER}{B_H * right}{B_TR}{NC}")
+    else:
+        cprint(f"  {C_BORDER}{B_TL}{B_H * inner}{B_TR}{NC}")
+
+
+def box_sep(width=None):
+    w = width or ui_width()
+    cprint(f"  {C_BORDER}{B_LT}{B_H * (w - 2)}{B_RT}{NC}")
+
+
+def box_bottom(width=None):
+    w = width or ui_width()
+    cprint(f"  {C_BORDER}{B_BL}{B_H * (w - 2)}{B_BR}{NC}")
+
+
+def box_line(content="", width=None):
+    w = width or ui_width()
+    inner = w - 4
+    pad = max(0, inner - vis_len(content))
+    cprint(f"  {C_BORDER}{B_V}{NC} {content}{' ' * pad} {C_BORDER}{B_V}{NC}")
+
+
+def box_kv(key, val, val_color=None, kw=14, width=None):
+    w = width or ui_width()
+    vc = C_WHITE if val_color is None else val_color
+    val_s = str(val)
+    max_val = w - 4 - kw - 3
+    if max_val > 8 and len(val_s) > max_val:
+        val_s = "..." + val_s[-(max_val - 3):]
+    box_line(f"{C_MUTED}{key:<{kw}}{NC} {C_BORDER}:{NC} {vc}{val_s}{NC}", width=w)
+
+
+def accent_bar(label="", width=None):
+    w = width or ui_width()
+    if label:
+        txt = f" {S_DIA} {label} "
+        rest = max(1, w - 3 - len(txt))
+        cprint(f"  {C_ACCENT}{B_DH * 3}{C_TITLE}{txt}{C_ACCENT}{B_DH * rest}{NC}")
+    else:
+        cprint(f"  {C_ACCENT}{B_DH * w}{NC}")
 
 
 def pick_free_tcp_port():
@@ -1222,39 +1339,98 @@ def score_result(r):
 
 
 def print_scoreboard(results):
+    col_widths = [16, 6, 5, 8, 7, 7, 5]
+    inner_w = sum(col_widths) + (len(col_widths) * 2) + (len(col_widths) - 1)
+    box_w = inner_w + 2
+
+    def tbl_border(left, mid, right):
+        segs = [B_H * (cw + 2) for cw in col_widths]
+        cprint(f"  {C_BORDER}{left}{mid.join(segs)}{right}{NC}")
+
+    def tbl_row(cells):
+        parts = [f" {pad_vis(cells[i], col_widths[i])} " for i in range(len(col_widths))]
+        sep = f"{C_BORDER}{B_V}{NC}"
+        cprint(f"  {C_BORDER}{B_V}{NC}{sep.join(parts)}{C_BORDER}{B_V}{NC}")
+
+    def tbl_msg_row(col0, col1, msg_text):
+        span_w = sum(col_widths[2:]) + (len(col_widths) - 3) * 3
+        sep = f"{C_BORDER}{B_V}{NC}"
+        p0 = f" {pad_vis(col0, col_widths[0])} "
+        p1 = f" {pad_vis(col1, col_widths[1])} "
+        p2 = f" {pad_vis(msg_text, span_w)} "
+        cprint(f"  {C_BORDER}{B_V}{NC}{p0}{sep}{p1}{sep}{p2}{C_BORDER}{B_V}{NC}")
+
     cprint("")
-    cprint(f"{BOLD}{'=' * 84}{NC}")
-    cprint(f"{BOLD}  DAGGERCONNECT REAL END-TO-END TUNNEL TEST REPORT{NC}")
-    cprint(f"{BOLD}{'=' * 84}{NC}")
-    cprint(f"  {'Transport':<18} {'Status':<7} {'Conn':>7} {'Ping/Jit':>14} {'Down':>10} {'Up':>10} {'Score':>7}")
-    cprint("  " + "-" * 80)
+    box_top("DAGGER TUNNEL - REAL END-TO-END TUNNEL REPORT", "v5.0.0", width=box_w)
+    box_bottom(width=box_w)
+    tbl_border(B_TL, B_T_DN, B_TR)
+    tbl_row([
+        f"{C_TITLE}{'Transport':<16}{NC}",
+        f"{C_TITLE}{'Status':<6}{NC}",
+        f"{C_TITLE}{'Conn':>5}{NC}",
+        f"{C_TITLE}{'Ping/Jit':>8}{NC}",
+        f"{C_TITLE}{'Down Mb':>7}{NC}",
+        f"{C_TITLE}{'Up Mb':>7}{NC}",
+        f"{C_TITLE}{'Score':>5}{NC}",
+    ])
+    tbl_border(B_LT, B_CROSS, B_RT)
 
     ranked = []
     for item in results:
+        if not item.get("skipped") and item.get("ok"):
+            sc = score_result(item)
+            item["score"] = sc
+            ranked.append(item)
+    best_label = max(ranked, key=lambda x: x["score"])["label"] if ranked else ""
+
+    for item in results:
         name = item["label"]
+        if len(name) > 16:
+            name = name[:14] + ".."
         if item.get("skipped"):
-            cprint(f"  {name:<18} {YELLOW}{'SKIP':<7}{NC} {DIM}{item.get('reason', '')}{NC}")
+            reason = item.get("reason", "")
+            if len(reason) > 45:
+                reason = reason[:42] + "..."
+            tbl_msg_row(
+                f"{C_MUTED}{name:<16}{NC}",
+                f"{C_WARN}{S_WARN} SKIP{NC}",
+                f"{C_MUTED}{reason}{NC}",
+            )
             continue
         if not item.get("ok"):
             reason = item.get("error", "failed")
-            if len(reason) > 48:
-                reason = reason[:45] + "..."
-            cprint(f"  {name:<18} {RED}{'FAIL':<7}{NC} {DIM}{reason}{NC}")
+            if len(reason) > 45:
+                reason = reason[:42] + "..."
+            tbl_msg_row(
+                f"{C_WHITE}{name:<16}{NC}",
+                f"{C_ERR}{S_ERR} FAIL{NC}",
+                f"{C_ERR}{reason}{NC}",
+            )
             continue
-        sc = score_result(item)
-        item["score"] = sc
-        ranked.append(item)
-        pj = f"{item['avg_ms']:.0f}/{item['jitter_ms']:.0f} ms"
-        cprint(
-            f"  {name:<18} {GREEN}{'OK':<7}{NC} "
-            f"{item['connect_ms']:>5.0f}ms "
-            f"{pj:>14} "
-            f"{item['down_mbps']:>7.1f} Mb "
-            f"{item['up_mbps']:>7.1f} Mb "
-            f"{sc:>7.1f}"
-        )
+        sc = item["score"]
+        is_best = item["label"] == best_label
+        if is_best:
+            b_name = item["label"][:12] + ".." if len(item["label"]) > 14 else item["label"]
+            name_col = f"{C_GOLD}{S_STAR} {b_name:<14}{NC}"
+        else:
+            name_col = f"{C_WHITE}{name:<16}{NC}"
+        pj = f"{item['avg_ms']:.0f}/{item['jitter_ms']:.0f}ms"
+        conn_s = f"{item['connect_ms']:.0f}ms"
+        dn_s = f"{item['down_mbps']:.1f}"
+        up_s = f"{item['up_mbps']:.1f}"
+        sc_s = f"{sc:.1f}"
+        tbl_row([
+            name_col,
+            f"{C_OK}{S_OK} OK{NC}",
+            f"{C_MUTED}{conn_s:>5}{NC}",
+            f"{C_ACCENT}{pj:>8}{NC}",
+            f"{C_OK}{dn_s:>7}{NC}",
+            f"{C_ACCENT2}{up_s:>7}{NC}",
+            f"{C_GOLD if is_best else C_WHITE}{sc_s:>5}{NC}",
+        ])
 
-    cprint(f"{BOLD}{'=' * 84}{NC}")
+    tbl_border(B_BL, B_T_UP, B_BR)
+    cprint("")
     summary = {}
     if ranked:
         ranked.sort(key=lambda x: x["score"], reverse=True)
@@ -1263,17 +1439,34 @@ def print_scoreboard(results):
         lowest_lat = min(ranked, key=lambda x: x["avg_ms"] + x["jitter_ms"] * 2.0)
         summary = {"best": best, "fastest": fastest, "gaming": lowest_lat, "ranked": ranked}
 
-        cprint(f"  {GREEN}{BOLD}BEST OVERALL :{NC} {BOLD}{best['label']}{NC}  (Down {best['down_mbps']} Mbps | Up {best['up_mbps']} Mbps | Ping {best['avg_ms']} ms | Jitter {best['jitter_ms']} ms)")
+        box_top("Recommendations", f"{len(ranked)} passed", width=box_w)
+        box_line(
+            f"{C_OK}{S_STAR} BEST  {NC}{C_BORDER}:{NC} {C_GOLD}{best['label']:<15}{NC} "
+            f"{C_MUTED}D:{C_OK}{best['down_mbps']}{C_MUTED} U:{C_ACCENT2}{best['up_mbps']} Mb{C_MUTED} | {C_ACCENT}{best['avg_ms']}ms{C_MUTED} | Jit {best['jitter_ms']}ms{NC}",
+            width=box_w,
+        )
         if fastest["label"] != best["label"]:
-            cprint(f"  {CYAN}HIGHEST SPEED:{NC} {fastest['label']}  (Down {fastest['down_mbps']} Mbps | Up {fastest['up_mbps']} Mbps)")
+            box_line(
+                f"{C_ACCENT}{S_DIA} SPEED {NC}{C_BORDER}:{NC} {C_WHITE}{fastest['label']:<15}{NC} "
+                f"{C_MUTED}Down {C_OK}{fastest['down_mbps']} Mbps{C_MUTED} | Up {C_ACCENT2}{fastest['up_mbps']} Mbps{NC}",
+                width=box_w,
+            )
         if lowest_lat["label"] != best["label"]:
-            cprint(f"  {CYAN}BEST GAMING  :{NC} {lowest_lat['label']}  (Ping {lowest_lat['avg_ms']} ms | Jitter {lowest_lat['jitter_ms']} ms)")
+            box_line(
+                f"{C_ACCENT2}{S_DIA} GAMING{NC}{C_BORDER}:{NC} {C_WHITE}{lowest_lat['label']:<15}{NC} "
+                f"{C_MUTED}Ping {C_ACCENT}{lowest_lat['avg_ms']} ms{C_MUTED} | Jitter {lowest_lat['jitter_ms']} ms{NC}",
+                width=box_w,
+            )
+        box_bottom(width=box_w)
     else:
-        cprint(f"  {RED}{BOLD}NO DIRECT TRANSPORT SUCCEEDED.{NC}")
-        cprint(f"  {YELLOW}Possible causes:{NC}")
-        cprint("   1) Server firewall / cloud panel blocks the tunnel port or protocol.")
-        cprint("   2) Severe filtering in this direction — try running Server on the Foreign VPS and Client on Iran,")
-        cprint("      or use xhttps with Cloudflare CDN enabled.")
+        box_top("No Direct Transport Succeeded", "Diagnostics", width=box_w)
+        box_line(f"{C_ERR}{S_ERR} All tested transports failed to pass traffic.{NC}", width=box_w)
+        box_sep(width=box_w)
+        box_line(f"{C_WARN}Possible causes:{NC}", width=box_w)
+        box_line("  1) Firewall / cloud panel blocks the tunnel port or protocol.", width=box_w)
+        box_line("  2) Severe filtering - try Server on Foreign VPS & Client on Iran,", width=box_w)
+        box_line("     or enable xhttps via Cloudflare CDN.", width=box_w)
+        box_bottom(width=box_w)
     cprint("")
     return summary
 
@@ -1479,18 +1672,20 @@ def run_server_mode(args):
     srv_thread.start()
 
     cprint("")
-    cprint(f"  {GREEN}{BOLD}Server Test Listener Ready!{NC}")
-    cprint(f"  {DIM}Server IPv4  : {args.ip}{NC}")
+    box_top("DAGGER TUNNEL — Server Test Listener Ready", "Option 11")
+    box_kv("Server IPv4", args.ip, C_ACCENT, 14)
     if srv_ip6:
-        cprint(f"  {DIM}Server IPv6  : {srv_ip6}{NC}")
-    cprint(f"  {DIM}Control Port : TCP/UDP {args.ctrl_port}{NC}")
-    cprint(f"  {DIM}Tunnel Port  : {args.tunnel_port} (quantum/nova also use {args.tunnel_port}..{args.tunnel_port + 256}; quantum+ uses UDP {min(65535, args.tunnel_port + 10000)}; quantom-paqet-x uses TCP {args.tunnel_port} raw){NC}")
+        box_kv("Server IPv6", srv_ip6, C_ACCENT2, 14)
+    box_kv("Control Port", f"TCP/UDP {args.ctrl_port}", C_WHITE, 14)
+    box_kv("Tunnel Port", f"{args.tunnel_port} (quantum/nova: {args.tunnel_port}..{args.tunnel_port + 256})", C_GOLD, 14)
+    box_kv("Extra Ports", f"quantum+ UDP {min(65535, args.tunnel_port + 10000)} | paqet-x TCP {args.tunnel_port} raw", C_MUTED, 14)
+    box_bottom()
     cprint("")
-    cprint(f"  {CYAN}{BOLD}Copy this Test Link and paste it on the Client server (Option 11 -> 2):{NC}")
+    accent_bar("Copy Test Link & Paste on Client (Option 11 -> 2)")
+    cprint(f"  {C_WHITE}{link}{NC}")
+    accent_bar()
     cprint("")
-    cprint(f"  {BOLD}{link}{NC}")
-    cprint("")
-    cprint(f"  {YELLOW}Waiting for Client to connect... (Press Ctrl+C to cancel){NC}")
+    cprint(f"  {C_WARN}{S_PTR} Waiting for Client to connect... (Press Ctrl+C to cancel){NC}")
     cprint("")
 
     try:
@@ -1573,19 +1768,45 @@ def pick_protocols_tui(include_cf=False, test_mode="full"):
         tty_w = sys.stderr
 
     use_color = os.isatty(tty_r) and os.environ.get("TERM") != "dumb" and "NO_COLOR" not in os.environ
+    use_256 = use_color and ("256color" in os.environ.get("TERM", "") or bool(os.environ.get("COLORTERM")))
     c_bold = "\033[1m" if use_color else ""
     c_dim = "\033[2m" if use_color else ""
-    c_green = "\033[0;32m" if use_color else ""
-    c_yellow = "\033[1;33m" if use_color else ""
-    c_cyan = "\033[0;36m" if use_color else ""
-    c_red = "\033[0;31m" if use_color else ""
+    c_green = ("\033[38;5;82m" if use_256 else "\033[1;32m") if use_color else ""
+    c_yellow = ("\033[38;5;220m" if use_256 else "\033[1;33m") if use_color else ""
+    c_cyan = ("\033[38;5;45m" if use_256 else "\033[1;36m") if use_color else ""
+    c_violet = ("\033[38;5;141m" if use_256 else "\033[1;35m") if use_color else ""
+    c_border = ("\033[38;5;60m" if use_256 else "\033[0;36m") if use_color else ""
+    c_white = ("\033[1;38;5;255m" if use_256 else "\033[1;37m") if use_color else ""
+    c_red = ("\033[38;5;196m" if use_256 else "\033[1;31m") if use_color else ""
     c_nc = "\033[0m" if use_color else ""
 
-    chk_mark = "✓"
-    try:
-        chk_mark.encode(getattr(tty_w, "encoding", None) or "utf-8")
-    except Exception:
-        chk_mark = "x"
+    tty_enc = (getattr(tty_w, "encoding", None) or "").lower()
+    use_u8 = "utf" in tty_enc
+    chk_mark = "✓" if use_u8 else "x"
+    b_tl, b_tr, b_bl, b_br = ("╭", "╮", "╰", "╯") if use_u8 else ("+", "+", "+", "+")
+    b_h, b_v, b_lt, b_rt = ("─", "│", "├", "┤") if use_u8 else ("-", "|", "+", "+")
+    ptr_sym = "▸" if use_u8 else ">"
+    dia_sym = "◆" if use_u8 else "*"
+    up_sym = "▲" if use_u8 else "^"
+    dn_sym = "▼" if use_u8 else "v"
+
+    def proto_tag(spec):
+        tr = spec["transport"]
+        if spec.get("cf"):
+            return "CF CDN"
+        if spec.get("dcpi"):
+            return "L3 DCPI"
+        if tr == "tun":
+            return f"L3 {spec.get('tun_profile', 'ipx')}"
+        if tr in ("quantum", "quantum+", "quantum-gaming", "nova"):
+            return "anti-DPI"
+        if tr == "quantom-paqet-x":
+            return "KCP/pcap"
+        if tr == "dc6":
+            return "IPv6"
+        if tr in ("wss", "https", "xhttps"):
+            return "TLS"
+        return "stream"
 
     def read_key():
         ch = os.read(tty_r, 1)
@@ -1638,67 +1859,81 @@ def pick_protocols_tui(include_cf=False, test_mode="full"):
     def render():
         nonlocal scroll_offset
         term_size = shutil.get_terminal_size((80, 24))
-        max_visible = max(6, min(len(items), term_size.lines - 10))
+        box_w = min(76, max(64, term_size.columns - 4))
+        inner_w = box_w - 4
+        max_visible = max(6, min(len(items), term_size.lines - 13))
         if cursor < len(items):
             if cursor < scroll_offset:
                 scroll_offset = cursor
             elif cursor >= scroll_offset + max_visible:
                 scroll_offset = cursor - max_visible + 1
 
+        def tui_line(content):
+            pad = max(0, inner_w - len(ANSI_RE.sub("", content)))
+            return f"  {c_border}{b_v}{c_nc} {content}{' ' * pad} {c_border}{b_v}{c_nc}"
+
         sel_count = sum(1 for v in selected if v)
+        title_txt = f" {dia_sym} DAGGER TUNNEL — Custom Test ({test_mode.upper()}) "
+        badge_txt = f" @CyberPatcher "
+        top_fill = max(1, (box_w - 2) - 3 - len(title_txt) - len(badge_txt))
         lines = [
-            f"\033[H\033[J  {c_bold}Patched By @CyberPatcher{c_nc}",
-            f"  {c_cyan}{c_bold}Custom Test ({test_mode}) — Select Protocols to Test & Compare{c_nc}",
-            f"  {c_dim}Up/Down: Move | Enter/Space: Toggle | OK: Start | A: All | Q: Cancel{c_nc}",
-            "",
+            f"\033[H\033[J",
+            f"  {c_border}{b_tl}{b_h * 2}{c_cyan}{c_bold}{title_txt}{c_border}{b_h * top_fill}{c_violet}{badge_txt}{c_border}{b_h}{b_tr}{c_nc}",
+            tui_line(f"{c_dim}Arrows/WS: Move  |  Space/Enter: Toggle  |  A: All  |  Q: Cancel{c_nc}"),
+            f"  {c_border}{b_lt}{b_h * (box_w - 2)}{b_rt}{c_nc}",
         ]
         if scroll_offset > 0:
-            lines.append(f"  {c_dim}  ▲ ({scroll_offset} more above){c_nc}")
+            lines.append(tui_line(f"  {c_dim}{up_sym} ({scroll_offset} more above){c_nc}"))
         else:
-            lines.append("")
+            lines.append(tui_line(""))
 
         end_idx = min(len(items), scroll_offset + max_visible)
         for idx in range(scroll_offset, end_idx):
             is_cur = idx == cursor
             is_sel = selected[idx]
-            ptr = f"{c_cyan}{c_bold}>{c_nc}" if is_cur else " "
+            ptr = f"{c_cyan}{c_bold}{ptr_sym}{c_nc}" if is_cur else " "
             box = f"{c_green}{c_bold}[{chk_mark}]{c_nc}" if is_sel else f"{c_dim}[ ]{c_nc}"
             lbl = items[idx]["label"]
+            tag = proto_tag(items[idx])
             if is_cur:
-                lbl_fmt = f"{c_bold}{c_cyan}{lbl}{c_nc}"
+                lbl_fmt = f"{c_bold}{c_cyan}{lbl:<20}{c_nc}"
+                tag_fmt = f"{c_yellow}[{tag}]{c_nc}"
             elif is_sel:
-                lbl_fmt = f"{c_green}{lbl}{c_nc}"
+                lbl_fmt = f"{c_green}{lbl:<20}{c_nc}"
+                tag_fmt = f"{c_dim}[{tag}]{c_nc}"
             else:
-                lbl_fmt = lbl
-            lines.append(f"  {ptr} {box} {idx + 1:2d}. {lbl_fmt}")
+                lbl_fmt = f"{c_white}{lbl:<20}{c_nc}"
+                tag_fmt = f"{c_dim}[{tag}]{c_nc}"
+            lines.append(tui_line(f" {ptr} {box} {c_dim}{idx + 1:2d}.{c_nc} {lbl_fmt} {tag_fmt}"))
 
         rem = len(items) - end_idx
         if rem > 0:
-            lines.append(f"  {c_dim}  ▼ ({rem} more below){c_nc}")
+            lines.append(tui_line(f"  {c_dim}{dn_sym} ({rem} more below){c_nc}"))
         else:
-            lines.append("")
+            lines.append(tui_line(""))
 
-        lines.append(f"  {c_dim}{'-' * 66}{c_nc}")
-        status_line = f"  Selected: {c_bold}{sel_count}/{len(items)}{c_nc}"
+        lines.append(f"  {c_border}{b_lt}{b_h * (box_w - 2)}{b_rt}{c_nc}")
+        status_line = f"Selected: {c_yellow}{c_bold}{sel_count}/{len(items)}{c_nc}"
         if warn_msg:
-            status_line += f"   {c_yellow}{warn_msg}{c_nc}"
-        lines.append(status_line)
+            status_line += f"   {c_red}{c_bold}{warn_msg}{c_nc}"
+        lines.append(tui_line(status_line))
 
-        ok_label = f"[  OK — Run {sel_count} ({test_mode})  ]"
+        ok_label = f"[ {chk_mark} OK — Run {sel_count} ({test_mode}) ]"
         cancel_label = "[ Cancel ]"
         if cursor == len(items):
-            ok_fmt = f"{c_green}{c_bold}> {ok_label} <{c_nc}"
+            ok_fmt = f"{c_green}{c_bold}{ptr_sym} {ok_label} {c_nc}"
         elif sel_count > 0:
             ok_fmt = f"{c_green}  {ok_label}  {c_nc}"
         else:
             ok_fmt = f"{c_dim}  {ok_label}  {c_nc}"
 
         if cursor == len(items) + 1:
-            cancel_fmt = f"{c_red}{c_bold}> {cancel_label} <{c_nc}"
+            cancel_fmt = f"{c_red}{c_bold}{ptr_sym} {cancel_label} {c_nc}"
         else:
             cancel_fmt = f"{c_dim}  {cancel_label}  {c_nc}"
 
-        lines.append(f"  {ok_fmt}    {cancel_fmt}")
+        lines.append(tui_line(f"{ok_fmt}    {cancel_fmt}"))
+        lines.append(f"  {c_border}{b_bl}{b_h * (box_w - 2)}{b_br}{c_nc}")
         tty_w.write("\n".join(lines))
         tty_w.flush()
 
@@ -1801,14 +2036,18 @@ def run_client_mode(args):
     cli_ip6 = detect_global_ipv6()
     has_ipv6 = bool(srv_ip6 and cli_ip6)
 
-    cprint(f"  {GREEN}OK{NC}  Control channel connected! (Client seen as {seen_cli_ip})")
+    cprint(f"  {C_OK}{S_OK}  Control channel connected!{NC} {C_MUTED}(Client seen as {seen_cli_ip}){NC}")
     cprint("")
-    cprint(f"  {BOLD}Pre-flight Baseline ({srv_ip}):{NC}")
     icmp_res = measure_icmp_ping(srv_ip)
     udp_res = measure_direct_udp(srv_ip, ctrl_port, token)
-    cprint(f"   - ICMP Ping : {'OK' if icmp_res['ok'] else 'FAIL'} (avg {icmp_res['avg']}, {icmp_res['loss']})")
-    cprint(f"   - Direct UDP: {'OK' if udp_res['ok'] else 'FAIL'} (port {ctrl_port}, loss {udp_res['loss_pct']}%)")
-    cprint(f"   - IPv6 Ready: {'YES' if has_ipv6 else 'NO'}")
+    box_top(f"Pre-flight Baseline ({srv_ip})", f"{args.mode} mode")
+    icmp_col = C_OK if icmp_res["ok"] else C_ERR
+    udp_col = C_OK if udp_res["ok"] else C_ERR
+    v6_col = C_OK if has_ipv6 else C_MUTED
+    box_kv("ICMP Ping", f"{'OK' if icmp_res['ok'] else 'FAIL'} (avg {icmp_res['avg']}, {icmp_res['loss']})", icmp_col, 14)
+    box_kv("Direct UDP", f"{'OK' if udp_res['ok'] else 'FAIL'} (port {ctrl_port}, loss {udp_res['loss_pct']}%)", udp_col, 14)
+    box_kv("IPv6 Ready", "YES" if has_ipv6 else "NO", v6_col, 14)
+    box_bottom()
     cprint("")
 
     is_quick = args.mode == "quick"
