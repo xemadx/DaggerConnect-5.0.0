@@ -26,7 +26,10 @@ OFFLINE_PAQET_SHA256="edb5d928443b3d47e5c7c86ae394dbac117826e7ddb7c27355fbd2cdd9
 PAQET_RAW_URL="${DAGGER_REPO_BASE:-https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/DaggerConnect-5.0.0}/quantom-paqet-x"
 TRANSPORT_MIN_VERSION="v5.0.0"
 LAUNCHER_LATEST_URL="https://github.com/itsFLoKi/daggerConnect/releases/latest/download/DaggerLauncher"
-CONFIG_DIR="/etc/DaggerConnect"
+CONFIG_DIR="${CONFIG_DIR:-/etc/DaggerConnect}"
+SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
+TLS_DIR="${TLS_DIR:-/etc/daggerconnect/tls}"
+CERTBOT_HOOK_DIR="${CERTBOT_HOOK_DIR:-/etc/letsencrypt/renewal-hooks/deploy}"
 CONFIG=""
 CONFIG_FMT=""
 SERVICE_NAME=""
@@ -188,7 +191,7 @@ validate_label() {
 }
 
 service_name_taken_by_system() {
-    local f="/etc/systemd/system/$1.service"
+    local f="${SYSTEMD_DIR}/$1.service"
     if [ -f "/lib/systemd/system/$1.service" ] || [ -f "/usr/lib/systemd/system/$1.service" ]; then
         return 0
     fi
@@ -224,7 +227,7 @@ ask_service_name() {
         fi
 
         svc_name="${LABEL}"
-        svc_file="/etc/systemd/system/${svc_name}.service"
+        svc_file="${SYSTEMD_DIR}/${svc_name}.service"
 
         if [ -f "$svc_file" ] || \
            [ -f "${CONFIG_DIR}/${svc_name}.json" ] || \
@@ -245,7 +248,7 @@ ask_service_name() {
 
     CONFIG_FMT="json"
     SERVICE_NAME="${LABEL}"
-    SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+    SERVICE_FILE="${SYSTEMD_DIR}/${SERVICE_NAME}.service"
     CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${CONFIG_FMT}"
 
     echo ""
@@ -732,7 +735,7 @@ obtain_cert_auto() {
     ok "Cert : ${CERT_FILE}"
     ok "Key  : ${KEY_FILE}"
 
-    local hook_dir="/etc/letsencrypt/renewal-hooks/deploy"
+    local hook_dir="${CERTBOT_HOOK_DIR}"
     mkdir -p "$hook_dir"
     cat > "${hook_dir}/daggerconnect-${SERVICE_NAME}.sh" << EOF
 #!/bin/bash
@@ -758,7 +761,7 @@ install_openssl() {
 
 make_self_signed_cert() {
     local domain="$1"
-    local dir="/etc/daggerconnect/tls"
+    local dir="${TLS_DIR}"
 
     install_openssl
     mkdir -p "$dir"
@@ -3088,7 +3091,7 @@ list_services() {
         local name
         name=$(basename "$cfg")
         name="${name%.*}"
-        [ -f "/etc/systemd/system/${name}.service" ] && found+=("${name}.service")
+        [ -f "${SYSTEMD_DIR}/${name}.service" ] && found+=("${name}.service")
     done
     [ ${#found[@]} -eq 0 ] && return 0
     printf '%s\n' "${found[@]}" | sort -u
@@ -3615,21 +3618,410 @@ install_client() {
     echo ""
 }
 
-show_status() {
-    hr "Service Status"
-    echo ""
+get_service_config_path() {
+    local svc_name="${1%.service}" cfg=""
+    cfg=$(sed -n 's/^ExecStart=.* -c //p' "${SYSTEMD_DIR}/${svc_name}.service" 2>/dev/null | head -1)
+    if [ -n "$cfg" ] && [ -f "$cfg" ]; then
+        printf '%s\n' "$cfg"
+        return 0
+    fi
+    if [ -f "${CONFIG_DIR}/${svc_name}.yaml" ]; then
+        printf '%s\n' "${CONFIG_DIR}/${svc_name}.yaml"
+        return 0
+    fi
+    if [ -f "${CONFIG_DIR}/${svc_name}.json" ]; then
+        printf '%s\n' "${CONFIG_DIR}/${svc_name}.json"
+        return 0
+    fi
+    return 1
+}
 
-    mapfile -t SERVICES < <(list_services)
+get_service_state() {
+    local svc="$1" raw
+    raw=$(systemctl is-active "$svc" 2>/dev/null || true)
+    case "$raw" in
+        active)       printf 'running\n' ;;
+        activating)   printf 'activating\n' ;;
+        deactivating) printf 'stopping\n' ;;
+        failed)       printf 'failed\n' ;;
+        *)            printf 'stopped\n' ;;
+    esac
+}
 
-    if [ ${#SERVICES[@]} -eq 0 ]; then
-        warn "No DaggerConnect services found."
-        return
+format_service_badge() {
+    case "$1" in
+        running)    printf '%b' "${GREEN}[running]${NC}   " ;;
+        activating) printf '%b' "${YELLOW}[activating]${NC}" ;;
+        stopping)   printf '%b' "${YELLOW}[stopping]${NC}  " ;;
+        failed)     printf '%b' "${RED}[failed]${NC}    " ;;
+        *)          printf '%b' "${RED}[stopped]${NC}   " ;;
+    esac
+}
+
+describe_service_meta() {
+    local svc_name="${1%.service}" cfg="" unit="${SYSTEMD_DIR}/${1%.service}.service"
+    cfg=$(get_service_config_path "$svc_name" 2>/dev/null || true)
+    python3 - "$cfg" "$unit" <<'PY'
+import json, os, re, sys
+
+cfg_path = sys.argv[1] if len(sys.argv) > 1 else ""
+unit_path = sys.argv[2] if len(sys.argv) > 2 else ""
+
+role = "-"
+transport = "-"
+endpoint = "-"
+
+def clean(val):
+    s = str(val or "-").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    return s or "-"
+
+unit_txt = ""
+if unit_path and os.path.isfile(unit_path):
+    try:
+        with open(unit_path, encoding="utf-8", errors="replace") as f:
+            unit_txt = f.read()
+    except OSError:
+        pass
+
+if not cfg_path or not os.path.isfile(cfg_path):
+    print(f"{role}\t{transport}\t{endpoint}")
+    sys.exit(0)
+
+try:
+    with open(cfg_path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+except OSError:
+    print(f"{role}\t{transport}\t{endpoint}")
+    sys.exit(0)
+
+is_json_ext = cfg_path.lower().endswith(".json")
+parsed_json = None
+if is_json_ext or text.lstrip().startswith("{"):
+    try:
+        doc = json.loads(text)
+        if isinstance(doc, dict):
+            parsed_json = doc
+    except ValueError:
+        if is_json_ext:
+            print("-\tinvalid-json\t-")
+            sys.exit(0)
+
+if parsed_json is not None:
+    doc = parsed_json
+    role = doc.get("mode") or "-"
+    transport = doc.get("transport") or "-"
+    if transport == "quantum" and isinstance(doc.get("quantum"), dict) and doc["quantum"].get("profile") == "gaming":
+        transport = "quantum-gaming"
+    if role == "server":
+        xhttp = doc.get("xhttp") if isinstance(doc.get("xhttp"), dict) else {}
+        cdn = xhttp.get("cdn") if isinstance(xhttp.get("cdn"), dict) else {}
+        if transport in ("xhttp", "xhttps") and cdn.get("enabled"):
+            host = cdn.get("host", "")
+            port = cdn.get("port", "")
+            endpoint = f"CF {host}:{port}" if host else f"CF :{port}"
+        elif transport == "tun":
+            ipx = doc.get("ipx") if isinstance(doc.get("ipx"), dict) else {}
+            li = ipx.get("listen_ip", "")
+            di = ipx.get("dst_ip", "")
+            prof = ipx.get("profile", "tun")
+            if li or di:
+                endpoint = f"{li}->{di} ({prof})"
+            else:
+                listeners = doc.get("listeners") if isinstance(doc.get("listeners"), list) else []
+                if listeners and isinstance(listeners[0], dict):
+                    endpoint = listeners[0].get("addr") or "-"
+        else:
+            listeners = doc.get("listeners") if isinstance(doc.get("listeners"), list) else []
+            if listeners and isinstance(listeners[0], dict):
+                endpoint = listeners[0].get("addr") or "-"
+    elif role == "client":
+        xhttp = doc.get("xhttp") if isinstance(doc.get("xhttp"), dict) else {}
+        cdn = xhttp.get("cdn") if isinstance(xhttp.get("cdn"), dict) else {}
+        if transport in ("xhttp", "xhttps") and cdn.get("enabled"):
+            endpoint = f"origin {cdn.get('origin_bind', '-')}"
+        elif transport == "tun":
+            ipx = doc.get("ipx") if isinstance(doc.get("ipx"), dict) else {}
+            di = ipx.get("dst_ip", "-")
+            prof = ipx.get("profile", "tun")
+            endpoint = f"-> {di} ({prof})"
+        else:
+            paths = doc.get("paths") if isinstance(doc.get("paths"), list) else []
+            if paths and isinstance(paths[0], dict):
+                ep = paths[0].get("ipv6_addr") or paths[0].get("addr") or "-"
+                endpoint = f"-> {ep}" if ep != "-" else "-"
+else:
+    is_paqet = (
+        "quantom-paqet-x" in text
+        or "quantom-paqet-x" in unit_txt
+        or (re.search(r'(?m)^role:\s*', text) is not None and re.search(r'(?m)^\s*protocol:\s*"?kcp"?', text) is not None)
+    )
+    if is_paqet:
+        transport = "quantom-paqet-x"
+        m_srv = re.search(r'(?ms)^server:\s*\n\s+addr:\s*"?([^"\n#]+)"?', text)
+        m_lst = re.search(r'(?ms)^listen:\s*\n\s+addr:\s*"?([^"\n#]+)"?', text)
+        m_role = re.search(r'(?m)^role:\s*"?([A-Za-z0-9_-]+)"?', text)
+        if m_srv:
+            role = "server"
+            endpoint = "-> " + m_srv.group(1).strip()
+        elif m_lst:
+            role = "client"
+            endpoint = "listen " + m_lst.group(1).strip()
+        elif m_role:
+            r = m_role.group(1).strip()
+            role = "server" if r == "client" else ("client" if r == "server" else r)
+    else:
+        m_mode = re.search(r'(?m)^mode:\s*"?([A-Za-z0-9_-]+)"?', text)
+        m_tr = re.search(r'(?m)^transport:\s*"?([^"\n#]+)"?', text)
+        if m_mode:
+            role = m_mode.group(1).strip()
+        if m_tr:
+            transport = m_tr.group(1).strip()
+        m_addr = re.search(r'(?m)^\s*(?:-\s*)?addr:\s*"?([^"\n#]+)"?', text)
+        if m_addr:
+            addr = m_addr.group(1).strip()
+            endpoint = f"-> {addr}" if role == "client" else addr
+
+print(f"{clean(role)}\t{clean(transport)}\t{clean(endpoint)}")
+PY
+}
+
+delete_single_service() {
+    local svc_name="${1%.service}" cfg=""
+    cfg=$(get_service_config_path "$svc_name" 2>/dev/null || true)
+    systemctl stop    "$svc_name" 2>/dev/null || true
+    systemctl disable "$svc_name" 2>/dev/null || true
+    rm -f "${SYSTEMD_DIR}/${svc_name}.service"
+    local cfg_json="${CONFIG_DIR}/${svc_name}.json"
+    local cfg_yaml="${CONFIG_DIR}/${svc_name}.yaml"
+    [ -f "$cfg_json" ] && rm -f "$cfg_json" && ok "Removed config: ${cfg_json}"
+    [ -f "$cfg_yaml" ] && rm -f "$cfg_yaml" && ok "Removed config: ${cfg_yaml}"
+    if [ -n "$cfg" ] && [ -f "$cfg" ]; then
+        rm -f "$cfg" && ok "Removed config: ${cfg}"
+    fi
+    rm -f "${cfg_json}.bak" "${cfg_yaml}.bak" "${cfg_json}.prev" "${cfg_yaml}.prev"
+    [ -n "$cfg" ] && rm -f "${cfg}.bak" "${cfg}.prev"
+    rm -f "${TLS_DIR}/${svc_name}.crt" "${TLS_DIR}/${svc_name}.key"
+    rm -f "${CERTBOT_HOOK_DIR}/daggerconnect-${svc_name}.sh" 2>/dev/null || true
+    ok "Removed service: ${svc_name}"
+}
+
+cleanup_deleted_service_dirs() {
+    systemctl daemon-reload 2>/dev/null || true
+    [ -d "$CONFIG_DIR" ] && [ -z "$(ls -A "$CONFIG_DIR")" ] && rmdir "$CONFIG_DIR"
+    rmdir "${TLS_DIR}" "$(dirname "${TLS_DIR}")" 2>/dev/null || true
+}
+
+edit_service_config() {
+    local svc="${1%.service}" cfg=""
+    cfg=$(get_service_config_path "$svc" 2>/dev/null || true)
+    if [ -z "$cfg" ]; then
+        warn "No config file found for ${svc}."
+        return 0
     fi
 
-    for svc in "${SERVICES[@]}"; do
-        echo -e "${BOLD}${svc}${NC}"
-        systemctl status "$svc" --no-pager --lines=5 2>/dev/null || true
+    local ed="${EDITOR:-}"
+    if [ -z "$ed" ]; then
+        for cand in nano vim vi; do
+            command -v "$cand" >/dev/null 2>&1 && { ed="$cand"; break; }
+        done
+    fi
+    if [ -z "$ed" ]; then
+        warn "No editor found (nano/vim/vi). Install one: apt install nano"
+        return 0
+    fi
+
+    cp -p "$cfg" "${cfg}.bak" 2>/dev/null && info "Backup saved: ${cfg}.bak"
+    info "Opening ${cfg} in ${ed} ..."
+    "$ed" "$cfg"
+
+    echo ""
+    ask DORESTART "Restart the service to apply changes? (y/n)" "y"
+    if [ "$DORESTART" = "y" ] || [ "$DORESTART" = "Y" ]; then
+        step "Restarting ${svc} ..."
+        systemctl restart "${svc}"
+        sleep 2
+        if systemctl is-active --quiet "${svc}"; then
+            ok "Running with new config."
+        else
+            warn "Service failed to start — config may be invalid."
+            ask REVERT "Restore backup and restart? (y/n)" "y"
+            if [ "$REVERT" = "y" ] || [ "$REVERT" = "Y" ]; then
+                cp -p "${cfg}.bak" "$cfg" && systemctl restart "${svc}" && ok "Reverted to previous config."
+            fi
+        fi
+    fi
+}
+
+manage_service_menu() {
+    local svc_unit="$1"
+    local svc_name="${svc_unit%.service}"
+    local state badge meta role transport endpoint cfg act confirm
+
+    while true; do
+        [ -f "${SYSTEMD_DIR}/${svc_name}.service" ] || return 0
+        [ -t 1 ] && { clear 2>/dev/null || true; }
+        hr "Service: ${svc_name}"
+
+        state=$(get_service_state "$svc_unit")
+        badge=$(format_service_badge "$state")
+        meta=$(describe_service_meta "$svc_unit")
+        IFS=$'\t' read -r role transport endpoint <<< "$meta"
+        cfg=$(get_service_config_path "$svc_name" 2>/dev/null || true)
+
+        echo -e "  Status    : ${badge}"
+        echo -e "  Role      : ${BOLD}${role}${NC}"
+        echo -e "  Transport : ${BOLD}${transport}${NC}"
+        echo -e "  Endpoint  : ${BOLD}${endpoint}${NC}"
+        echo -e "  Config    : ${DIM}${cfg:-not found}${NC}"
         echo ""
+        echo "    1)  View Logs        (recent logs for ${svc_name})"
+        echo "    2)  Live Logs        (follow logs for ${svc_name})"
+        echo "    3)  Edit Config"
+        echo "    4)  Restart"
+        echo "    5)  Start"
+        echo "    6)  Stop"
+        echo "    7)  Delete"
+        echo "    0)  Back"
+        echo ""
+        ask act "Action" ""
+
+        case "$act" in
+            1)
+                echo ""
+                hr "Logs: ${svc_name}"
+                journalctl -u "$svc_unit" -n 80 --no-pager
+                pause
+                ;;
+            2)
+                echo ""
+                hr "Live Logs: ${svc_name}"
+                info "Following ${svc_unit} — press Ctrl+C to stop."
+                echo ""
+                trap ' ' INT
+                journalctl -u "$svc_unit" -n 40 -f --no-pager
+                trap - INT
+                echo ""
+                ok "Stopped following logs."
+                pause
+                ;;
+            3)
+                echo ""
+                edit_service_config "$svc_unit"
+                pause
+                ;;
+            4)
+                step "Restarting ${svc_name} ..."
+                systemctl restart "$svc_unit"
+                sleep 2
+                if systemctl is-active --quiet "$svc_unit"; then
+                    ok "Running."
+                else
+                    warn "Failed to start — select View Logs to inspect."
+                fi
+                pause
+                ;;
+            5)
+                step "Starting ${svc_name} ..."
+                systemctl start "$svc_unit"
+                sleep 2
+                if systemctl is-active --quiet "$svc_unit"; then
+                    ok "Running."
+                else
+                    warn "Failed to start — select View Logs to inspect."
+                fi
+                pause
+                ;;
+            6)
+                step "Stopping ${svc_name} ..."
+                systemctl stop "$svc_unit" && ok "Stopped." || warn "Could not stop."
+                pause
+                ;;
+            7)
+                echo ""
+                warn "Will stop and permanently delete: ${svc_name}"
+                ask confirm "Confirm delete? (yes/no)" "no"
+                if [ "$confirm" = "yes" ]; then
+                    delete_single_service "$svc_unit"
+                    cleanup_deleted_service_dirs
+                    ok "Deleted ${svc_name}."
+                    pause
+                    return 0
+                else
+                    info "Cancelled."
+                    pause
+                fi
+                ;;
+            0|"")
+                return 0
+                ;;
+            *)
+                warn "Invalid action: ${act}"
+                pause
+                ;;
+        esac
+    done
+}
+
+show_status() {
+    local shown_any=0
+    while true; do
+        mapfile -t SERVICES < <(list_services)
+
+        if [ ${#SERVICES[@]} -eq 0 ]; then
+            [ -t 1 ] && { clear 2>/dev/null || true; }
+            hr "Service Status"
+            if [ "$shown_any" -eq 0 ]; then
+                warn "No DaggerConnect services found."
+            else
+                info "No remaining DaggerConnect services."
+            fi
+            return 0
+        fi
+
+        shown_any=1
+        [ -t 1 ] && { clear 2>/dev/null || true; }
+        hr "Service Status"
+
+        local -a names=() states=() badges=() roles=() transports=() endpoints=()
+        local running_count=0 max_name=12 i svc sname st bdg meta r t ep idx
+
+        for svc in "${SERVICES[@]}"; do
+            sname="${svc%.service}"
+            st=$(get_service_state "$svc")
+            [ "$st" = "running" ] && running_count=$((running_count + 1))
+            bdg=$(format_service_badge "$st")
+            meta=$(describe_service_meta "$svc")
+            IFS=$'\t' read -r r t ep <<< "$meta"
+            names+=("$sname")
+            states+=("$st")
+            badges+=("$bdg")
+            roles+=("$r")
+            transports+=("$t")
+            endpoints+=("$ep")
+            [ "${#sname}" -gt "$max_name" ] && max_name="${#sname}"
+        done
+        [ "$max_name" -gt 28 ] && max_name=28
+
+        info "Services (${running_count}/${#SERVICES[@]} running):"
+        echo ""
+        for i in "${!SERVICES[@]}"; do
+            printf '  %2d)  %-*s  %b  %-7s  %-16s  %s\n' \
+                "$((i+1))" "$max_name" "${names[$i]}" "${badges[$i]}" "${roles[$i]}" "${transports[$i]}" "${endpoints[$i]}"
+        done
+        echo "   0)  Back"
+        echo ""
+        ask idx "Select service" ""
+
+        if [ "$idx" = "0" ] || [ -z "$idx" ]; then
+            return 2
+        fi
+        if ! [[ "$idx" =~ ^[0-9]{1,9}$ ]] || (( 10#$idx < 1 || 10#$idx > ${#SERVICES[@]} )); then
+            warn "Invalid selection: ${idx}"
+            pause
+            continue
+        fi
+
+        manage_service_menu "${SERVICES[$((10#$idx - 1))]}"
     done
 }
 
@@ -3675,23 +4067,10 @@ uninstall() {
     [ "$CONFIRM" != "yes" ] && { info "Cancelled."; return; }
 
     for svc in "${TARGETS[@]}"; do
-        svc_name="${svc%.service}"
-        systemctl stop    "$svc_name" 2>/dev/null || true
-        systemctl disable "$svc_name" 2>/dev/null || true
-        rm -f "/etc/systemd/system/${svc_name}.service"
-        cfg_json="${CONFIG_DIR}/${svc_name}.json"
-        cfg_yaml="${CONFIG_DIR}/${svc_name}.yaml"
-        [ -f "$cfg_json" ] && rm -f "$cfg_json" && ok "Removed config: ${cfg_json}"
-        [ -f "$cfg_yaml" ] && rm -f "$cfg_yaml" && ok "Removed config: ${cfg_yaml}"
-        rm -f "${cfg_json}.bak" "${cfg_yaml}.bak" "${cfg_json}.prev" "${cfg_yaml}.prev"
-        rm -f "/etc/daggerconnect/tls/${svc_name}.crt" "/etc/daggerconnect/tls/${svc_name}.key"
-        rm -f "/etc/letsencrypt/renewal-hooks/deploy/daggerconnect-${svc_name}.sh" 2>/dev/null || true
-        ok "Removed service: ${svc_name}"
+        delete_single_service "$svc"
     done
 
-    systemctl daemon-reload
-    [ -d "$CONFIG_DIR" ] && [ -z "$(ls -A "$CONFIG_DIR")" ] && rmdir "$CONFIG_DIR"
-    rmdir /etc/daggerconnect/tls /etc/daggerconnect 2>/dev/null || true
+    cleanup_deleted_service_dirs
     ok "Done."
 }
 
@@ -3712,10 +4091,21 @@ pick_service() {
     fi
 
     echo -e "  ${BOLD}Available services:${NC}"
+    local i svc sname st bdg meta r t ep max_name=12
+    for svc in "${SERVICES[@]}"; do
+        sname="${svc%.service}"
+        [ "${#sname}" -gt "$max_name" ] && max_name="${#sname}"
+    done
+    [ "$max_name" -gt 28 ] && max_name=28
     for i in "${!SERVICES[@]}"; do
-        local st="stopped"
-        systemctl is-active --quiet "${SERVICES[$i]}" && st="${GREEN}running${NC}" || st="${RED}stopped${NC}"
-        echo -e "    $((i+1)))  ${SERVICES[$i]}   [${st}]"
+        svc="${SERVICES[$i]}"
+        sname="${svc%.service}"
+        st=$(get_service_state "$svc")
+        bdg=$(format_service_badge "$st")
+        meta=$(describe_service_meta "$svc")
+        IFS=$'\t' read -r r t ep <<< "$meta"
+        printf '    %2d)  %-*s  %b  %-7s  %-16s  %s\n' \
+            "$((i+1))" "$max_name" "$sname" "$bdg" "$r" "$t" "$ep"
     done
     echo ""
     ask_num_range IDX "$prompt" 1 1 "${#SERVICES[@]}"
@@ -3743,9 +4133,10 @@ service_control() {
     local svc="$PICKED_SVC"
 
     echo ""
-    local st
-    systemctl is-active --quiet "$svc" && st="${GREEN}running${NC}" || st="${RED}stopped${NC}"
-    echo -e "  Selected : ${BOLD}${svc}${NC}   [${st}]"
+    local st bdg
+    st=$(get_service_state "$svc")
+    bdg=$(format_service_badge "$st")
+    echo -e "  Selected : ${BOLD}${svc}${NC}   ${bdg}"
     echo ""
     echo "  1)  Restart"
     echo "  2)  Stop"
@@ -3784,49 +4175,7 @@ edit_config() {
     hr "Edit Config"
     echo ""
     pick_service "Edit config for" || return 0
-    local svc="${PICKED_SVC%.service}"
-
-    local cfg
-    cfg=$(sed -n 's/^ExecStart=.* -c //p' "/etc/systemd/system/${PICKED_SVC}" 2>/dev/null | head -1)
-    if [ ! -f "$cfg" ]; then
-        cfg=""
-        [ -f "${CONFIG_DIR}/${svc}.yaml" ] && cfg="${CONFIG_DIR}/${svc}.yaml"
-        [ -f "${CONFIG_DIR}/${svc}.json" ] && cfg="${CONFIG_DIR}/${svc}.json"
-    fi
-    if [ -z "$cfg" ]; then
-        warn "No config file found for ${svc}."
-        return 0
-    fi
-
-    local ed="${EDITOR:-}"
-    if [ -z "$ed" ]; then
-        for cand in nano vim vi; do
-            command -v "$cand" >/dev/null 2>&1 && { ed="$cand"; break; }
-        done
-    fi
-    if [ -z "$ed" ]; then
-        warn "No editor found (nano/vim/vi). Install one: apt install nano"
-        return 0
-    fi
-
-    cp "$cfg" "${cfg}.bak" 2>/dev/null && info "Backup saved: ${cfg}.bak"
-    info "Opening ${cfg} in ${ed} ..."
-    "$ed" "$cfg"
-
-    echo ""
-    ask DORESTART "Restart the service to apply changes? (y/n)" "y"
-    if [ "$DORESTART" = "y" ] || [ "$DORESTART" = "Y" ]; then
-        step "Restarting ${svc} ..."
-        systemctl restart "${svc}"
-        sleep 2
-        if systemctl is-active --quiet "${svc}"; then ok "Running with new config."; else
-            warn "Service failed to start — config may be invalid."
-            ask REVERT "Restore backup and restart? (y/n)" "y"
-            if [ "$REVERT" = "y" ] || [ "$REVERT" = "Y" ]; then
-                cp "${cfg}.bak" "$cfg" && systemctl restart "${svc}" && ok "Reverted to previous config."
-            fi
-        fi
-    fi
+    edit_service_config "$PICKED_SVC"
 }
 
 LINKTEST_PROFILE_ID="DC-TEST"
@@ -4378,7 +4727,7 @@ PY
         VERSION="${VERSION:-latest}"
     fi
 
-    if [ -f "/etc/systemd/system/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ] || [ -f "${CONFIG_DIR}/${LABEL}.yaml" ]; then
+    if [ -f "${SYSTEMD_DIR}/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ] || [ -f "${CONFIG_DIR}/${LABEL}.yaml" ]; then
         warn "Service ${LABEL} already exists."
         ask OVERWRITE "Overwrite ${LABEL}? (y/n)" "n"
         if [ "$OVERWRITE" != "y" ] && [ "$OVERWRITE" != "Y" ]; then
@@ -4389,12 +4738,12 @@ PY
             fi
         else
             SERVICE_NAME="${LABEL}"
-            SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+            SERVICE_FILE="${SYSTEMD_DIR}/${SERVICE_NAME}.service"
             CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${cfg_ext}"
         fi
     else
         SERVICE_NAME="${LABEL}"
-        SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+        SERVICE_FILE="${SYSTEMD_DIR}/${SERVICE_NAME}.service"
         CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${cfg_ext}"
     fi
 
@@ -4699,10 +5048,11 @@ while true; do
     show_banner
     show_menu
 
+    skip_pause=0
     case "$CHOICE" in
         1) run_action install_server ;;
         2) run_action install_client ;;
-        3) run_action show_status     ;;
+        3) ( show_status ); [ $? -eq 2 ] && skip_pause=1 ;;
         4) run_action service_control ;;
         5) run_action edit_config     ;;
         6) run_action show_logs       ;;
@@ -4715,6 +5065,6 @@ while true; do
         *) warn "Invalid choice: ${CHOICE}" ;;
     esac
 
-    pause
+    [ "$skip_pause" -eq 1 ] || pause
 done
 
