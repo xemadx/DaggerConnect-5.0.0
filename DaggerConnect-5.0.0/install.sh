@@ -3621,6 +3621,11 @@ install_client() {
 get_service_config_path() {
     local svc_name="${1%.service}" cfg=""
     cfg=$(sed -n 's/^ExecStart=.* -c //p' "${SYSTEMD_DIR}/${svc_name}.service" 2>/dev/null | head -1)
+    cfg="${cfg#"${cfg%%[![:space:]]*}"}"
+    cfg="${cfg%"${cfg##*[![:space:]]}"}"
+    if [[ "$cfg" == \"*\" ]] || [[ "$cfg" == \'*\' ]]; then
+        cfg="${cfg:1:${#cfg}-2}"
+    fi
     if [ -n "$cfg" ] && [ -f "$cfg" ]; then
         printf '%s\n' "$cfg"
         return 0
@@ -3672,8 +3677,211 @@ transport = "-"
 endpoint = "-"
 
 def clean(val):
-    s = str(val or "-").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    s = str(val if val is not None else "-").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
     return s or "-"
+
+def strip_comment(line):
+    in_sq = False
+    in_dq = False
+    esc = False
+    for idx, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if in_dq and ch == "\\":
+            esc = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "#" and not in_sq and not in_dq:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
+    return line
+
+def parse_scalar(val):
+    val = val.strip()
+    if not val:
+        return None
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        try:
+            return json.loads(val)
+        except ValueError:
+            return val[1:-1]
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1].replace("''", "'")
+    if val == "[]":
+        return []
+    if val == "{}":
+        return {}
+    if val.startswith("[") and val.endswith("]"):
+        try:
+            return json.loads(val)
+        except ValueError:
+            return val
+    low = val.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?[0-9]+", val):
+        return int(val)
+    return val
+
+def split_kv(s):
+    in_sq = False
+    in_dq = False
+    esc = False
+    for idx, ch in enumerate(s):
+        if esc:
+            esc = False
+            continue
+        if in_dq and ch == "\\":
+            esc = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == ":" and not in_sq and not in_dq:
+            if idx + 1 == len(s) or s[idx + 1].isspace():
+                return s[:idx].strip().strip('"').strip("'"), s[idx + 1:].strip()
+    return None, None
+
+def parse_simple_yaml(raw_text):
+    tokens = []
+    for raw_line in raw_text.splitlines():
+        no_cmt = strip_comment(raw_line)
+        stripped = no_cmt.strip()
+        if not stripped:
+            continue
+        indent = len(no_cmt) - len(no_cmt.lstrip(" "))
+        tokens.append((indent, stripped))
+    if not tokens:
+        return {}
+
+    def parse_block(idx, min_indent):
+        if idx >= len(tokens):
+            return {}, idx
+        first_indent, first_txt = tokens[idx]
+        if first_txt.startswith("- ") or first_txt == "-":
+            arr = []
+            list_indent = first_indent
+            while idx < len(tokens):
+                ind, txt = tokens[idx]
+                if ind < list_indent or ind < min_indent:
+                    break
+                if ind > list_indent:
+                    break
+                if not (txt.startswith("- ") or txt == "-"):
+                    break
+                rest = txt[1:].strip()
+                idx += 1
+                if not rest:
+                    if idx < len(tokens) and tokens[idx][0] > list_indent:
+                        sub, idx = parse_block(idx, list_indent + 1)
+                        arr.append(sub)
+                    else:
+                        arr.append(None)
+                else:
+                    k, v = split_kv(rest)
+                    if k is not None:
+                        item = {}
+                        if v == "":
+                            if idx < len(tokens) and tokens[idx][0] > list_indent:
+                                sub, idx = parse_block(idx, list_indent + 1)
+                                item[k] = sub
+                            else:
+                                item[k] = None
+                        else:
+                            item[k] = parse_scalar(v)
+                        if idx < len(tokens) and tokens[idx][0] > list_indent:
+                            extra, idx = parse_block(idx, list_indent + 1)
+                            if isinstance(extra, dict):
+                                item.update(extra)
+                        arr.append(item)
+                    else:
+                        arr.append(parse_scalar(rest))
+            return arr, idx
+
+        obj = {}
+        map_indent = first_indent
+        while idx < len(tokens):
+            ind, txt = tokens[idx]
+            if ind < map_indent or ind < min_indent:
+                break
+            if ind > map_indent:
+                break
+            if txt.startswith("- ") or txt == "-":
+                break
+            k, v = split_kv(txt)
+            if k is None:
+                idx += 1
+                continue
+            idx += 1
+            if v == "":
+                if idx < len(tokens) and (
+                    tokens[idx][0] > map_indent
+                    or (tokens[idx][0] == map_indent and (tokens[idx][1].startswith("- ") or tokens[idx][1] == "-"))
+                ):
+                    sub, idx = parse_block(idx, map_indent)
+                    obj[k] = sub
+                else:
+                    obj[k] = None
+            else:
+                obj[k] = parse_scalar(v)
+        return obj, idx
+
+    parsed, _ = parse_block(0, 0)
+    return parsed if isinstance(parsed, dict) else None
+
+def extract_dc_meta(doc):
+    r = doc.get("mode") or "-"
+    tr = doc.get("transport") or "-"
+    ep = "-"
+    if tr == "quantum" and isinstance(doc.get("quantum"), dict) and doc["quantum"].get("profile") == "gaming":
+        tr = "quantum-gaming"
+    if r == "server":
+        xhttp = doc.get("xhttp") if isinstance(doc.get("xhttp"), dict) else {}
+        cdn = xhttp.get("cdn") if isinstance(xhttp.get("cdn"), dict) else {}
+        if tr in ("xhttp", "xhttps") and cdn.get("enabled"):
+            host = cdn.get("host", "")
+            port = cdn.get("port", "")
+            ep = f"CF {host}:{port}" if host else f"CF :{port}"
+        elif tr == "tun":
+            ipx = doc.get("ipx") if isinstance(doc.get("ipx"), dict) else {}
+            li = ipx.get("listen_ip", "")
+            di = ipx.get("dst_ip", "")
+            prof = ipx.get("profile", "tun")
+            if li or di:
+                ep = f"{li}->{di} ({prof})"
+            else:
+                listeners = doc.get("listeners") if isinstance(doc.get("listeners"), list) else []
+                if listeners and isinstance(listeners[0], dict):
+                    ep = listeners[0].get("addr") or "-"
+        else:
+            listeners = doc.get("listeners") if isinstance(doc.get("listeners"), list) else []
+            if listeners and isinstance(listeners[0], dict):
+                ep = listeners[0].get("addr") or "-"
+    elif r == "client":
+        xhttp = doc.get("xhttp") if isinstance(doc.get("xhttp"), dict) else {}
+        cdn = xhttp.get("cdn") if isinstance(xhttp.get("cdn"), dict) else {}
+        if tr in ("xhttp", "xhttps") and cdn.get("enabled"):
+            ep = f"origin {cdn.get('origin_bind', '-')}"
+        elif tr == "tun":
+            ipx = doc.get("ipx") if isinstance(doc.get("ipx"), dict) else {}
+            di = ipx.get("dst_ip", "-")
+            prof = ipx.get("profile", "tun")
+            ep = f"-> {di} ({prof})"
+        else:
+            paths = doc.get("paths") if isinstance(doc.get("paths"), list) else []
+            if paths and isinstance(paths[0], dict):
+                addr_val = paths[0].get("ipv6_addr") or paths[0].get("addr") or "-"
+                ep = f"-> {addr_val}" if addr_val != "-" else "-"
+    return r, tr, ep
 
 unit_txt = ""
 if unit_path and os.path.isfile(unit_path):
@@ -3707,76 +3915,60 @@ if is_json_ext or text.lstrip().startswith("{"):
             sys.exit(0)
 
 if parsed_json is not None:
-    doc = parsed_json
-    role = doc.get("mode") or "-"
-    transport = doc.get("transport") or "-"
-    if transport == "quantum" and isinstance(doc.get("quantum"), dict) and doc["quantum"].get("profile") == "gaming":
-        transport = "quantum-gaming"
-    if role == "server":
-        xhttp = doc.get("xhttp") if isinstance(doc.get("xhttp"), dict) else {}
-        cdn = xhttp.get("cdn") if isinstance(xhttp.get("cdn"), dict) else {}
-        if transport in ("xhttp", "xhttps") and cdn.get("enabled"):
-            host = cdn.get("host", "")
-            port = cdn.get("port", "")
-            endpoint = f"CF {host}:{port}" if host else f"CF :{port}"
-        elif transport == "tun":
-            ipx = doc.get("ipx") if isinstance(doc.get("ipx"), dict) else {}
-            li = ipx.get("listen_ip", "")
-            di = ipx.get("dst_ip", "")
-            prof = ipx.get("profile", "tun")
-            if li or di:
-                endpoint = f"{li}->{di} ({prof})"
-            else:
-                listeners = doc.get("listeners") if isinstance(doc.get("listeners"), list) else []
-                if listeners and isinstance(listeners[0], dict):
-                    endpoint = listeners[0].get("addr") or "-"
-        else:
-            listeners = doc.get("listeners") if isinstance(doc.get("listeners"), list) else []
-            if listeners and isinstance(listeners[0], dict):
-                endpoint = listeners[0].get("addr") or "-"
-    elif role == "client":
-        xhttp = doc.get("xhttp") if isinstance(doc.get("xhttp"), dict) else {}
-        cdn = xhttp.get("cdn") if isinstance(xhttp.get("cdn"), dict) else {}
-        if transport in ("xhttp", "xhttps") and cdn.get("enabled"):
-            endpoint = f"origin {cdn.get('origin_bind', '-')}"
-        elif transport == "tun":
-            ipx = doc.get("ipx") if isinstance(doc.get("ipx"), dict) else {}
-            di = ipx.get("dst_ip", "-")
-            prof = ipx.get("profile", "tun")
-            endpoint = f"-> {di} ({prof})"
-        else:
-            paths = doc.get("paths") if isinstance(doc.get("paths"), list) else []
-            if paths and isinstance(paths[0], dict):
-                ep = paths[0].get("ipv6_addr") or paths[0].get("addr") or "-"
-                endpoint = f"-> {ep}" if ep != "-" else "-"
+    role, transport, endpoint = extract_dc_meta(parsed_json)
 else:
+    parsed_yaml = None
+    try:
+        parsed_yaml = parse_simple_yaml(text)
+    except Exception:
+        parsed_yaml = None
+
     is_paqet = (
         "quantom-paqet-x" in text
         or "quantom-paqet-x" in unit_txt
-        or (re.search(r'(?m)^role:\s*', text) is not None and re.search(r'(?m)^\s*protocol:\s*"?kcp"?', text) is not None)
+        or (isinstance(parsed_yaml, dict) and "role" in parsed_yaml and isinstance(parsed_yaml.get("transport"), dict) and parsed_yaml["transport"].get("protocol") == "kcp")
+        or (re.search(r'(?m)^role:\s*', text) is not None and re.search(r'(?m)^\s*protocol:\s*["\x27]?kcp["\x27]?', text) is not None)
     )
     if is_paqet:
         transport = "quantom-paqet-x"
-        m_srv = re.search(r'(?ms)^server:\s*\n\s+addr:\s*"?([^"\n#]+)"?', text)
-        m_lst = re.search(r'(?ms)^listen:\s*\n\s+addr:\s*"?([^"\n#]+)"?', text)
-        m_role = re.search(r'(?m)^role:\s*"?([A-Za-z0-9_-]+)"?', text)
-        if m_srv:
+        srv_addr = None
+        lst_addr = None
+        pq_role = None
+        if isinstance(parsed_yaml, dict):
+            if isinstance(parsed_yaml.get("server"), dict):
+                srv_addr = parsed_yaml["server"].get("addr")
+            if isinstance(parsed_yaml.get("listen"), dict):
+                lst_addr = parsed_yaml["listen"].get("addr")
+            pq_role = parsed_yaml.get("role")
+        if srv_addr:
             role = "server"
-            endpoint = "-> " + m_srv.group(1).strip()
-        elif m_lst:
+            endpoint = f"-> {srv_addr}"
+        elif lst_addr:
             role = "client"
-            endpoint = "listen " + m_lst.group(1).strip()
-        elif m_role:
-            r = m_role.group(1).strip()
-            role = "server" if r == "client" else ("client" if r == "server" else r)
+            endpoint = f"listen {lst_addr}"
+        else:
+            m_srv = re.search(r'(?ms)^server:[^\n]*\n\s+addr:\s*["\x27]?([^"\x27\n#]+)["\x27]?', text)
+            m_lst = re.search(r'(?ms)^listen:[^\n]*\n\s+addr:\s*["\x27]?([^"\x27\n#]+)["\x27]?', text)
+            m_role = re.search(r'(?m)^role:\s*["\x27]?([A-Za-z0-9_-]+)["\x27]?', text)
+            if m_srv:
+                role = "server"
+                endpoint = "-> " + m_srv.group(1).strip()
+            elif m_lst:
+                role = "client"
+                endpoint = "listen " + m_lst.group(1).strip()
+            elif pq_role or m_role:
+                r = str(pq_role or m_role.group(1)).strip()
+                role = "server" if r == "client" else ("client" if r == "server" else r)
+    elif isinstance(parsed_yaml, dict) and (parsed_yaml.get("mode") or parsed_yaml.get("transport")):
+        role, transport, endpoint = extract_dc_meta(parsed_yaml)
     else:
-        m_mode = re.search(r'(?m)^mode:\s*"?([A-Za-z0-9_-]+)"?', text)
-        m_tr = re.search(r'(?m)^transport:\s*"?([^"\n#]+)"?', text)
+        m_mode = re.search(r'(?m)^mode:\s*["\x27]?([A-Za-z0-9_-]+)["\x27]?', text)
+        m_tr = re.search(r'(?m)^transport:\s*["\x27]?([^"\x27\n#]+)["\x27]?', text)
         if m_mode:
             role = m_mode.group(1).strip()
         if m_tr:
             transport = m_tr.group(1).strip()
-        m_addr = re.search(r'(?m)^\s*(?:-\s*)?addr:\s*"?([^"\n#]+)"?', text)
+        m_addr = re.search(r'(?m)^\s*(?:-\s*)?addr:\s*["\x27]?([^"\x27\n#]+)["\x27]?', text)
         if m_addr:
             addr = m_addr.group(1).strip()
             endpoint = f"-> {addr}" if role == "client" else addr
@@ -3807,7 +3999,7 @@ delete_single_service() {
 
 cleanup_deleted_service_dirs() {
     systemctl daemon-reload 2>/dev/null || true
-    [ -d "$CONFIG_DIR" ] && [ -z "$(ls -A "$CONFIG_DIR")" ] && rmdir "$CONFIG_DIR"
+    [ -d "$CONFIG_DIR" ] && [ -z "$(ls -A "$CONFIG_DIR")" ] && rmdir "$CONFIG_DIR" 2>/dev/null || true
     rmdir "${TLS_DIR}" "$(dirname "${TLS_DIR}")" 2>/dev/null || true
 }
 
@@ -3830,23 +4022,41 @@ edit_service_config() {
         return 0
     fi
 
+    local -a ed_cmd=()
+    if command -v "$ed" >/dev/null 2>&1; then
+        ed_cmd=("$ed")
+    else
+        read -r -a ed_cmd <<< "$ed"
+        if [ ${#ed_cmd[@]} -eq 0 ] || ! command -v "${ed_cmd[0]}" >/dev/null 2>&1; then
+            warn "Editor not found: ${ed}"
+            return 0
+        fi
+    fi
+
     cp -p "$cfg" "${cfg}.bak" 2>/dev/null && info "Backup saved: ${cfg}.bak"
     info "Opening ${cfg} in ${ed} ..."
-    "$ed" "$cfg"
+    "${ed_cmd[@]}" "$cfg"
 
     echo ""
     ask DORESTART "Restart the service to apply changes? (y/n)" "y"
     if [ "$DORESTART" = "y" ] || [ "$DORESTART" = "Y" ]; then
         step "Restarting ${svc} ..."
-        systemctl restart "${svc}"
-        sleep 2
+        if systemctl restart "${svc}"; then
+            sleep 2
+        fi
         if systemctl is-active --quiet "${svc}"; then
             ok "Running with new config."
         else
             warn "Service failed to start — config may be invalid."
-            ask REVERT "Restore backup and restart? (y/n)" "y"
-            if [ "$REVERT" = "y" ] || [ "$REVERT" = "Y" ]; then
-                cp -p "${cfg}.bak" "$cfg" && systemctl restart "${svc}" && ok "Reverted to previous config."
+            if [ -f "${cfg}.bak" ]; then
+                ask REVERT "Restore backup and restart? (y/n)" "y"
+                if [ "$REVERT" = "y" ] || [ "$REVERT" = "Y" ]; then
+                    if cp -p "${cfg}.bak" "$cfg" && systemctl restart "${svc}"; then
+                        ok "Reverted to previous config."
+                    else
+                        warn "Could not restore backup or restart ${svc}."
+                    fi
+                fi
             fi
         fi
     fi
@@ -3889,7 +4099,7 @@ manage_service_menu() {
             1)
                 echo ""
                 hr "Logs: ${svc_name}"
-                journalctl -u "$svc_unit" -n 80 --no-pager
+                journalctl -u "$svc_unit" -n 80 --no-pager || warn "Could not read logs for ${svc_unit}."
                 pause
                 ;;
             2)
@@ -3911,8 +4121,9 @@ manage_service_menu() {
                 ;;
             4)
                 step "Restarting ${svc_name} ..."
-                systemctl restart "$svc_unit"
-                sleep 2
+                if systemctl restart "$svc_unit"; then
+                    sleep 2
+                fi
                 if systemctl is-active --quiet "$svc_unit"; then
                     ok "Running."
                 else
@@ -3922,8 +4133,9 @@ manage_service_menu() {
                 ;;
             5)
                 step "Starting ${svc_name} ..."
-                systemctl start "$svc_unit"
-                sleep 2
+                if systemctl start "$svc_unit"; then
+                    sleep 2
+                fi
                 if systemctl is-active --quiet "$svc_unit"; then
                     ok "Running."
                 else
@@ -3943,7 +4155,6 @@ manage_service_menu() {
                 if [ "$confirm" = "yes" ]; then
                     delete_single_service "$svc_unit"
                     cleanup_deleted_service_dirs
-                    ok "Deleted ${svc_name}."
                     pause
                     return 0
                 else
