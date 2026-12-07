@@ -31,6 +31,8 @@ CONFIG_DIR="${CONFIG_DIR:-/etc/DaggerConnect}"
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 TLS_DIR="${TLS_DIR:-/etc/daggerconnect/tls}"
 CERTBOT_HOOK_DIR="${CERTBOT_HOOK_DIR:-/etc/letsencrypt/renewal-hooks/deploy}"
+CRON_RESTART_HELPER="${DAGGER_CRON_HELPER:-/usr/local/sbin/dagger-cron-restart}"
+AUTO_RESTART_HOURS=0
 CONFIG=""
 CONFIG_FMT=""
 SERVICE_NAME=""
@@ -3371,6 +3373,7 @@ install_server() {
 
     install_service
     start_service
+    ask_service_cron_restart "$SERVICE_NAME"
 
     show_install_result Server
     echo ""
@@ -3445,6 +3448,7 @@ install_server() {
         echo -e "  SOCKS5    : ${BOLD}${SOCKS5_BIND}${NC}"
     fi
     echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
+    [ "${AUTO_RESTART_HOURS:-0}" -gt 0 ] 2>/dev/null && echo -e "  Schedule  : ${BOLD}Every ${AUTO_RESTART_HOURS}h (at :00) + cache clear${NC}"
     echo ""
     echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
     echo ""
@@ -4035,9 +4039,114 @@ print(f"{clean(role)}\t{clean(transport)}\t{clean(endpoint)}")
 PY
 }
 
+ensure_cron_restart_helper() {
+    mkdir -p "$(dirname "$CRON_RESTART_HELPER")" || return 1
+    cat > "${CRON_RESTART_HELPER}.new" <<'EOF'
+#!/usr/bin/env bash
+svc="${1:-}"
+[ -n "$svc" ] || exit 1
+svc="${svc%.service}"
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+systemctl stop "${svc}.service" >/dev/null 2>&1 || true
+sync >/dev/null 2>&1 || true
+[ -w /proc/sys/vm/drop_caches ] && printf '3\n' > /proc/sys/vm/drop_caches 2>/dev/null || true
+ip route flush cache >/dev/null 2>&1 || true
+sleep 1
+systemctl start "${svc}.service" >/dev/null 2>&1 || systemctl restart "${svc}.service" >/dev/null 2>&1
+EOF
+    chmod 755 "${CRON_RESTART_HELPER}.new" && mv -f "${CRON_RESTART_HELPER}.new" "$CRON_RESTART_HELPER"
+}
+
+ensure_cron_daemon() {
+    if ! command -v crontab >/dev/null 2>&1; then
+        info "Installing cron..."
+        install_packages cron -- cronie -- dcron -- cronie || return 1
+    fi
+    systemctl enable --now cron >/dev/null 2>&1 || \
+        systemctl enable --now crond >/dev/null 2>&1 || \
+        service cron start >/dev/null 2>&1 || \
+        service crond start >/dev/null 2>&1 || true
+    command -v crontab >/dev/null 2>&1
+}
+
+get_service_cron_hours() {
+    local svc_name="${1%.service}" existing line expr
+    command -v crontab >/dev/null 2>&1 || { printf '0\n'; return 0; }
+    existing=$(crontab -l 2>/dev/null || true)
+    line=$(printf '%s\n' "$existing" | grep -E "# daggerconnect:${svc_name}([[:space:]]|$)" | head -1 || true)
+    if [ -z "$line" ]; then
+        printf '0\n'
+        return 0
+    fi
+    expr=$(printf '%s\n' "$line" | awk '{print $1" "$2}')
+    case "$expr" in
+        "0 *")    printf '1\n' ;;
+        "0 0")    printf '24\n' ;;
+        "0 */"*)  printf '%s\n' "${expr#0 \*/}" ;;
+        *)        printf '0\n' ;;
+    esac
+}
+
+set_service_cron_restart() {
+    local svc_name="${1%.service}" hours="${2:-0}" existing filtered cron_expr
+    if [ "$hours" -le 0 ] 2>/dev/null; then
+        command -v crontab >/dev/null 2>&1 || return 0
+        existing=$(crontab -l 2>/dev/null || true)
+        [ -n "$existing" ] || return 0
+        filtered=$(printf '%s\n' "$existing" | grep -vE "# daggerconnect:${svc_name}([[:space:]]|$)" || true)
+        if [ -z "$(printf '%s\n' "$filtered" | tr -d '[:space:]')" ]; then
+            crontab -r >/dev/null 2>&1 || true
+        else
+            printf '%s\n' "$filtered" | crontab -
+        fi
+        return 0
+    fi
+
+    ensure_cron_daemon || { warn "crontab is not installed; could not enable auto-restart."; return 1; }
+    ensure_cron_restart_helper || { warn "Could not write ${CRON_RESTART_HELPER}."; return 1; }
+
+    if [ "$hours" -eq 1 ]; then
+        cron_expr="0 * * * *"
+    elif [ "$hours" -ge 24 ]; then
+        cron_expr="0 0 * * *"
+        hours=24
+    else
+        cron_expr="0 */${hours} * * *"
+    fi
+
+    existing=$(crontab -l 2>/dev/null || true)
+    filtered=$(printf '%s\n' "$existing" | grep -vE "# daggerconnect:${svc_name}([[:space:]]|$)" || true)
+    {
+        [ -n "$filtered" ] && printf '%s\n' "$filtered"
+        printf '%s %s %s # daggerconnect:%s\n' "$cron_expr" "$CRON_RESTART_HELPER" "$svc_name" "$svc_name"
+    } | awk 'NF' | crontab -
+}
+
+ask_service_cron_restart() {
+    local svc_name="${1%.service}" cur_hours
+    cur_hours=$(get_service_cron_hours "$svc_name")
+    AUTO_RESTART_HOURS=0
+    echo ""
+    echo -e "  ${BOLD}Scheduled Cache-Clear & Auto-Restart (cron)${NC}"
+    echo -e "  ${DIM}Clears tunnel memory/buffers + OS page & route caches and restarts on the hour.${NC}"
+    echo -e "  ${DIM}Enter interval in hours (1-24, or 0 to disable).${NC}"
+    echo ""
+    ask_num_range AUTO_RESTART_HOURS "Auto-restart every (hours, 0=off)" "${cur_hours:-0}" 0 24
+    if set_service_cron_restart "$svc_name" "$AUTO_RESTART_HOURS"; then
+        if [ "$AUTO_RESTART_HOURS" -gt 0 ]; then
+            ok "Cron scheduled: every ${AUTO_RESTART_HOURS}h (at :00) with cache clear for ${svc_name}"
+        else
+            info "Scheduled auto-restart: Off"
+        fi
+    else
+        AUTO_RESTART_HOURS=0
+    fi
+}
+
 delete_single_service() {
     local svc_name="${1%.service}" cfg=""
     cfg=$(get_service_config_path "$svc_name" 2>/dev/null || true)
+    set_service_cron_restart "$svc_name" 0 >/dev/null 2>&1 || true
     systemctl stop    "$svc_name" 2>/dev/null || true
     systemctl disable "$svc_name" 2>/dev/null || true
     rm -f "${SYSTEMD_DIR}/${svc_name}.service"
@@ -4135,12 +4244,16 @@ manage_service_menu() {
         meta=$(describe_service_meta "$svc_unit")
         IFS=$'\t' read -r role transport endpoint <<< "$meta"
         cfg=$(get_service_config_path "$svc_name" 2>/dev/null || true)
+        local cron_h sched_txt="Off"
+        cron_h=$(get_service_cron_hours "$svc_name")
+        [ "${cron_h:-0}" -gt 0 ] 2>/dev/null && sched_txt="Every ${cron_h}h (at :00) + cache clear"
 
         echo -e "  Status    : ${badge}"
         echo -e "  Role      : ${BOLD}${role}${NC}"
         echo -e "  Transport : ${BOLD}${transport}${NC}"
         echo -e "  Endpoint  : ${BOLD}${endpoint}${NC}"
         echo -e "  Config    : ${DIM}${cfg:-not found}${NC}"
+        echo -e "  Schedule  : ${BOLD}${sched_txt}${NC}"
         echo ""
         echo "    1)  View Logs        (recent logs for ${svc_name})"
         echo "    2)  Live Logs        (follow logs for ${svc_name})"
@@ -4149,6 +4262,7 @@ manage_service_menu() {
         echo "    5)  Start"
         echo "    6)  Stop"
         echo "    7)  Delete"
+        echo "    8)  Auto-Restart     (cron schedule + cache clear)"
         echo "    0)  Back"
         echo ""
         ask act "Action" ""
@@ -4219,6 +4333,10 @@ manage_service_menu() {
                     info "Cancelled."
                     pause
                 fi
+                ;;
+            8)
+                ask_service_cron_restart "$svc_name"
+                pause
                 ;;
             0|"")
                 return 0
@@ -4908,6 +5026,7 @@ PY
 
     install_service
     start_service
+    ask_service_cron_restart "$SERVICE_NAME"
 
     show_install_result Server
     echo ""
@@ -4918,6 +5037,7 @@ PY
     echo -e "  PSK       : ${BOLD}${PSK}${NC}"
     show_firewall_note "$PORT"
     echo -e "  Config    : ${BOLD}${CONFIG}${NC}"
+    [ "${AUTO_RESTART_HOURS:-0}" -gt 0 ] 2>/dev/null && echo -e "  Schedule  : ${BOLD}Every ${AUTO_RESTART_HOURS}h (at :00) + cache clear${NC}"
     echo ""
     echo -e "  Logs      : journalctl -u ${SERVICE_NAME} -f"
     echo ""
