@@ -112,6 +112,10 @@ EOF
     chmod 755 /usr/local/bin/dagger
     ok "Command ready: dagger"
 
+    if [ "${DAGGER_UPDATE_ONLY:-0}" = "1" ]; then
+        return 0
+    fi
+
     cd "$INSTALL_DIR"
     if [ ! -t 0 ] && [ -r /dev/tty ]; then
         exec bash "$INSTALL_DIR/install.sh" "$@" </dev/tty

@@ -24,6 +24,7 @@ LAUNCHER="/usr/local/bin/DaggerLauncher"
 PAQET_BIN="/usr/local/bin/quantom-paqet-x"
 OFFLINE_PAQET_SHA256="edb5d928443b3d47e5c7c86ae394dbac117826e7ddb7c27355fbd2cdd9ee1791"
 PAQET_RAW_URL="${DAGGER_REPO_BASE:-https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/DaggerConnect-5.0.0}/quantom-paqet-x"
+SETUP_SCRIPT_URL="${DAGGER_SETUP_URL:-https://raw.githubusercontent.com/xemadx/DaggerConnect-5.0.0/main/setup.sh}"
 TRANSPORT_MIN_VERSION="v5.0.0"
 LAUNCHER_LATEST_URL="https://github.com/itsFLoKi/daggerConnect/releases/latest/download/DaggerLauncher"
 CONFIG_DIR="${CONFIG_DIR:-/etc/DaggerConnect}"
@@ -950,6 +951,63 @@ update_launcher() {
         done
     else
         warn "Not restarted -- the update won't take effect until you restart manually (menu option 4, or 'systemctl restart <service>')."
+    fi
+}
+
+update_panel() {
+    hr "Update Panel & Core"
+    echo ""
+    step "Checking GitHub for updates..."
+    local tmp_setup old_inst="" new_inst="" old_sums="" new_sums=""
+    tmp_setup=$(mktemp "/tmp/.dc-setup.XXXXXX") || { warn "Cannot create temp file."; return 0; }
+
+    local dl_ok=0
+    if command -v curl >/dev/null 2>&1; then
+        curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --connect-timeout 15 -o "$tmp_setup" "$SETUP_SCRIPT_URL" && dl_ok=1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$tmp_setup" "$SETUP_SCRIPT_URL" && dl_ok=1
+    else
+        rm -f -- "$tmp_setup"
+        warn "curl or wget is required to update."
+        return 0
+    fi
+
+    if [ "$dl_ok" -ne 1 ] || [ ! -s "$tmp_setup" ] || ! bash -n "$tmp_setup" 2>/dev/null; then
+        rm -f -- "$tmp_setup"
+        warn "Failed to download a valid update script from GitHub."
+        return 0
+    fi
+
+    [ -f "$BUNDLE_DIR/install.sh" ] && old_inst=$(sha256sum "$BUNDLE_DIR/install.sh" 2>/dev/null | awk '{print $1}')
+    [ -f "$BUNDLE_DIR/SHA256SUMS" ] && old_sums=$(sha256sum "$BUNDLE_DIR/SHA256SUMS" 2>/dev/null | awk '{print $1}')
+
+    local upd_rc=0
+    DAGGER_UPDATE_ONLY=1 DAGGER_BUNDLE_DIR="$BUNDLE_DIR" bash "$tmp_setup" || upd_rc=$?
+    rm -f -- "$tmp_setup"
+    if [ "$upd_rc" -ne 0 ]; then
+        warn "Update failed (exit ${upd_rc}). Existing installation was kept."
+        return 0
+    fi
+
+    if [ -f "$BUNDLE_DIR/quantom-paqet-x" ] && { [ ! -x "$PAQET_BIN" ] || ! cmp -s "$BUNDLE_DIR/quantom-paqet-x" "$PAQET_BIN"; }; then
+        install -m 755 "$BUNDLE_DIR/quantom-paqet-x" "${PAQET_BIN}.new" && mv -f "${PAQET_BIN}.new" "$PAQET_BIN" && ok "quantom-paqet-x synced: ${PAQET_BIN}"
+    fi
+    if [ -f "$BUNDLE_DIR/DaggerConnect" ] && [ -f "$LAUNCHER" ]; then
+        download_latest_launcher >/dev/null 2>&1 || true
+    fi
+
+    [ -f "$BUNDLE_DIR/install.sh" ] && new_inst=$(sha256sum "$BUNDLE_DIR/install.sh" 2>/dev/null | awk '{print $1}')
+    [ -f "$BUNDLE_DIR/SHA256SUMS" ] && new_sums=$(sha256sum "$BUNDLE_DIR/SHA256SUMS" 2>/dev/null | awk '{print $1}')
+
+    if [ "$old_inst" != "$new_inst" ] || [ "$old_sums" != "$new_sums" ]; then
+        echo ""
+        ok "DaggerConnect updated to the latest version!"
+        info "Reloading into the updated panel..."
+        pause
+        exec bash "$BUNDLE_DIR/install.sh"
+    else
+        echo ""
+        ok "Already up to date (all bundle files verified)."
     fi
 }
 
@@ -5224,6 +5282,7 @@ show_menu() {
     echo "    8)  Remove"
     echo "    9)  Core Version"
     echo "   10)  Reinstall bundled core"
+    echo "   12)  Update Panel & Core (GitHub)"
     echo "    0)  Exit"
     echo ""
     ask CHOICE "Choice" ""
@@ -5272,6 +5331,7 @@ while true; do
         9) run_action switch_channel  ;;
         10) run_action update_launcher ;;
         11) run_action linktest_menu ;;
+        12) update_panel ;;
         0) echo -e "\n  ${CYAN}Bye.${NC}\n"; exit 0 ;;
         *) warn "Invalid choice: ${CHOICE}" ;;
     esac
