@@ -1339,7 +1339,7 @@ def score_result(r):
 
 
 def print_scoreboard(results):
-    col_widths = [16, 6, 5, 8, 7, 7, 5]
+    col_widths = [16, 6, 5, 8, 7, 7, 6]
     inner_w = sum(col_widths) + (len(col_widths) * 2) + (len(col_widths) - 1)
     box_w = inner_w + 2
 
@@ -1371,7 +1371,7 @@ def print_scoreboard(results):
         f"{C_TITLE}{'Ping/Jit':>8}{NC}",
         f"{C_TITLE}{'Down Mb':>7}{NC}",
         f"{C_TITLE}{'Up Mb':>7}{NC}",
-        f"{C_TITLE}{'Score':>5}{NC}",
+        f"{C_TITLE}{'Score':>6}{NC}",
     ])
     tbl_border(B_LT, B_CROSS, B_RT)
 
@@ -1426,7 +1426,7 @@ def print_scoreboard(results):
             f"{C_ACCENT}{pj:>8}{NC}",
             f"{C_OK}{dn_s:>7}{NC}",
             f"{C_ACCENT2}{up_s:>7}{NC}",
-            f"{C_GOLD if is_best else C_WHITE}{sc_s:>5}{NC}",
+            f"{C_GOLD if is_best else C_WHITE}{sc_s:>6}{NC}",
         ])
 
     tbl_border(B_BL, B_T_UP, B_BR)

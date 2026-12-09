@@ -162,147 +162,173 @@ PAQET_BLOCK="aes-128-gcm"
 PAQET_MTU="1350"
 PAQET_CONN="6"
 
-ui_width() {
+_UI_W=76
+_UI_SPACES=""
+_UI_HS=""
+_UI_DHS=""
+_UI_COLS_CACHE=""
+
+shopt -s checkwinsize 2>/dev/null || true
+
+ui_init_cache() {
     local cols="${COLUMNS:-}"
-    if [ -z "$cols" ] && command -v tput >/dev/null 2>&1; then
-        cols=$(tput cols 2>/dev/null || echo 78)
+    if [ -z "$cols" ]; then
+        if [ -n "$_UI_COLS_CACHE" ]; then
+            cols="$_UI_COLS_CACHE"
+        elif command -v tput >/dev/null 2>&1; then
+            cols=$(tput cols 2>/dev/null || echo 80)
+            _UI_COLS_CACHE="$cols"
+        fi
     fi
     case "$cols" in
-        ''|*[!0-9]*) cols=78 ;;
+        ''|*[!0-9]*) cols=80 ;;
     esac
     if [ "$cols" -lt 76 ]; then
-        printf '74\n'
+        _UI_W=74
     elif [ "$cols" -gt 86 ]; then
-        printf '80\n'
+        _UI_W=80
     else
-        printf '%d\n' "$((cols - 4))"
+        _UI_W=$((cols - 4))
     fi
+    if [ -z "$_UI_SPACES" ]; then
+        printf -v _UI_SPACES '%*s' 120 ''
+        _UI_HS="${_UI_SPACES// /$BOX_H}"
+        _UI_DHS="${_UI_SPACES// /$BOX_DH}"
+    fi
+}
+
+ui_init_cache
+
+ui_width() {
+    printf '%d\n' "$_UI_W"
 }
 
 ui_repeat() {
-    local ch="$1" count="$2" out="" i=0
+    local ch="$1" count="$2"
     [ "$count" -le 0 ] && return 0
-    while [ "$i" -lt "$count" ]; do
-        out+="$ch"
-        i=$((i + 1))
-    done
-    printf '%s' "$out"
+    if [ "$ch" = " " ] && [ "$count" -le 120 ]; then
+        printf '%s' "${_UI_SPACES:0:$count}"
+    elif [ "$ch" = "$BOX_H" ] && [ "$count" -le 120 ]; then
+        printf '%s' "${_UI_HS:0:$count}"
+    elif [ "$ch" = "$BOX_DH" ] && [ "$count" -le 120 ]; then
+        printf '%s' "${_UI_DHS:0:$count}"
+    else
+        local out="" i=0
+        while [ "$i" -lt "$count" ]; do
+            out+="$ch"
+            i=$((i + 1))
+        done
+        printf '%s' "$out"
+    fi
 }
 
-ui_strip_ansi() {
+_ui_set_vlen() {
     local s="$1" out="" esc=$'\033'
     while [[ "$s" == *"${esc}["* ]]; do
         out+="${s%%"${esc}["*}"
         s="${s#*"${esc}["}"
         s="${s#*m}"
     done
-    printf '%s' "${out}${s}"
+    out+="$s"
+    _UI_PLAIN="$out"
+    _UI_VLEN=${#out}
+}
+
+ui_strip_ansi() {
+    _ui_set_vlen "$1"
+    printf '%s' "$_UI_PLAIN"
 }
 
 ui_vis_len() {
-    local plain
-    plain=$(ui_strip_ansi "$1")
-    printf '%d' "${#plain}"
+    _ui_set_vlen "$1"
+    printf '%d' "$_UI_VLEN"
 }
 
 ui_pad_visible() {
-    local text="$1" target="$2" vlen pad
-    vlen=$(ui_vis_len "$text")
-    pad=$((target - vlen))
+    local text="$1" target="$2" pad
+    _ui_set_vlen "$text"
+    pad=$((target - _UI_VLEN))
     if [ "$pad" -gt 0 ]; then
-        printf '%s%s' "$text" "$(ui_repeat ' ' "$pad")"
+        printf '%s%s' "$text" "${_UI_SPACES:0:$pad}"
     else
         printf '%s' "$text"
     fi
 }
 
 ui_box_top() {
-    local title="${1:-}" badge="${2:-}" w inner left_fill mid_fill right_fill t_len b_len
-    w=$(ui_width)
-    inner=$((w - 2))
+    local title="${1:-}" badge="${2:-}" inner="$((_UI_W - 2))"
     if [ -n "$title" ] && [ -n "$badge" ]; then
         local t_txt=" ${SYM_DIA} ${title} " b_txt=" ${badge} "
-        t_len=${#t_txt}
-        b_len=${#b_txt}
-        mid_fill=$((inner - 3 - t_len - b_len))
+        local mid_fill=$((inner - 3 - ${#t_txt} - ${#b_txt}))
         [ "$mid_fill" -lt 1 ] && mid_fill=1
         printf '  %b%s%s%b%s%b%s%b%s%b%s%b\n' \
-            "$C_BORDER" "$BOX_TL" "$(ui_repeat "$BOX_H" 2)" \
+            "$C_BORDER" "$BOX_TL" "${_UI_HS:0:2}" \
             "$C_TITLE" "$t_txt" \
-            "$C_BORDER" "$(ui_repeat "$BOX_H" "$mid_fill")" \
+            "$C_BORDER" "${_UI_HS:0:$mid_fill}" \
             "$C_MUTED" "$b_txt" \
             "$C_BORDER" "${BOX_H}${BOX_TR}" "$NC"
     elif [ -n "$title" ]; then
         local t_txt=" ${SYM_DIA} ${title} "
-        t_len=${#t_txt}
-        right_fill=$((inner - 2 - t_len))
+        local right_fill=$((inner - 2 - ${#t_txt}))
         [ "$right_fill" -lt 1 ] && right_fill=1
         printf '  %b%s%s%b%s%b%s%s%b\n' \
-            "$C_BORDER" "$BOX_TL" "$(ui_repeat "$BOX_H" 2)" \
+            "$C_BORDER" "$BOX_TL" "${_UI_HS:0:2}" \
             "$C_TITLE" "$t_txt" \
-            "$C_BORDER" "$(ui_repeat "$BOX_H" "$right_fill")" "$BOX_TR" "$NC"
+            "$C_BORDER" "${_UI_HS:0:$right_fill}" "$BOX_TR" "$NC"
     else
-        printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_TL" "$(ui_repeat "$BOX_H" "$inner")" "$BOX_TR" "$NC"
+        printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_TL" "${_UI_HS:0:$inner}" "$BOX_TR" "$NC"
     fi
 }
 
 ui_box_sep() {
-    local title="${1:-}" w inner fill
-    w=$(ui_width)
-    inner=$((w - 2))
+    local title="${1:-}" inner="$((_UI_W - 2))"
     if [ -n "$title" ]; then
         local t_txt=" ${title} "
-        fill=$((inner - 2 - ${#t_txt}))
+        local fill=$((inner - 2 - ${#t_txt}))
         [ "$fill" -lt 1 ] && fill=1
         printf '  %b%s%s%b%s%b%s%s%b\n' \
-            "$C_BORDER" "$BOX_LT" "$(ui_repeat "$BOX_H" 2)" \
+            "$C_BORDER" "$BOX_LT" "${_UI_HS:0:2}" \
             "$C_ACCENT2" "$t_txt" \
-            "$C_BORDER" "$(ui_repeat "$BOX_H" "$fill")" "$BOX_RT" "$NC"
+            "$C_BORDER" "${_UI_HS:0:$fill}" "$BOX_RT" "$NC"
     else
-        printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_LT" "$(ui_repeat "$BOX_H" "$inner")" "$BOX_RT" "$NC"
+        printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_LT" "${_UI_HS:0:$inner}" "$BOX_RT" "$NC"
     fi
 }
 
 ui_box_bottom() {
-    local w inner
-    w=$(ui_width)
-    inner=$((w - 2))
-    printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_BL" "$(ui_repeat "$BOX_H" "$inner")" "$BOX_BR" "$NC"
+    local inner="$((_UI_W - 2))"
+    printf '  %b%s%s%s%b\n' "$C_BORDER" "$BOX_BL" "${_UI_HS:0:$inner}" "$BOX_BR" "$NC"
 }
 
 ui_box_line() {
-    local content="${1:-}" w inner vlen pad
-    w=$(ui_width)
-    inner=$((w - 4))
-    vlen=$(ui_vis_len "$content")
-    pad=$((inner - vlen))
+    local content="${1:-}" inner="$((_UI_W - 4))" pad
+    _ui_set_vlen "$content"
+    pad=$((inner - _UI_VLEN))
     [ "$pad" -lt 0 ] && pad=0
     printf '  %s%s%s %s%s %s%s%s\n' \
         "$C_BORDER" "$BOX_V" "$NC" \
-        "$content" "$(ui_repeat ' ' "$pad")" \
+        "$content" "${_UI_SPACES:0:$pad}" \
         "$C_BORDER" "$BOX_V" "$NC"
 }
 
 ui_box_center() {
-    local content="${1:-}" w inner vlen left_pad right_pad
-    w=$(ui_width)
-    inner=$((w - 4))
-    vlen=$(ui_vis_len "$content")
-    left_pad=$(( (inner - vlen) / 2 ))
+    local content="${1:-}" inner="$((_UI_W - 4))" left_pad right_pad
+    _ui_set_vlen "$content"
+    left_pad=$(( (inner - _UI_VLEN) / 2 ))
     [ "$left_pad" -lt 0 ] && left_pad=0
-    right_pad=$((inner - vlen - left_pad))
+    right_pad=$((inner - _UI_VLEN - left_pad))
     [ "$right_pad" -lt 0 ] && right_pad=0
     printf '  %s%s%s %s%s%s %s%s%s\n' \
         "$C_BORDER" "$BOX_V" "$NC" \
-        "$(ui_repeat ' ' "$left_pad")" "$content" "$(ui_repeat ' ' "$right_pad")" \
+        "${_UI_SPACES:0:$left_pad}" "$content" "${_UI_SPACES:0:$right_pad}" \
         "$C_BORDER" "$BOX_V" "$NC"
 }
 
 ui_box_kv() {
     local key="$1" val="$2" val_color="${3:-$C_WHITE}" kw="${4:-14}"
     local k_fmt max_val vlen
-    k_fmt=$(printf '%-*s' "$kw" "$key")
-    max_val=$(( $(ui_width) - 4 - kw - 3 ))
+    printf -v k_fmt '%-*s' "$kw" "$key"
+    max_val=$(( _UI_W - 4 - kw - 3 ))
     vlen=${#val}
     if [ "$max_val" -gt 8 ] && [ "$vlen" -gt "$max_val" ]; then
         val="...${val:$((vlen - max_val + 3))}"
@@ -311,15 +337,14 @@ ui_box_kv() {
 }
 
 ui_accent_bar() {
-    local label="${1:-}" w
-    w=$(ui_width)
+    local label="${1:-}"
     if [ -n "$label" ]; then
         local txt=" ${SYM_DIA} ${label} "
-        local rest=$((w - 3 - ${#txt}))
+        local rest=$((_UI_W - 3 - ${#txt}))
         [ "$rest" -lt 1 ] && rest=1
-        printf '  %b%s%b%s%b%s%b\n' "$C_ACCENT" "$(ui_repeat "$BOX_DH" 3)" "$C_TITLE" "$txt" "$C_ACCENT" "$(ui_repeat "$BOX_DH" "$rest")" "$NC"
+        printf '  %b%s%b%s%b%s%b\n' "$C_ACCENT" "${_UI_DHS:0:3}" "$C_TITLE" "$txt" "$C_ACCENT" "${_UI_DHS:0:$rest}" "$NC"
     else
-        printf '  %b%s%b\n' "$C_ACCENT" "$(ui_repeat "$BOX_DH" "$w")" "$NC"
+        printf '  %b%s%b\n' "$C_ACCENT" "${_UI_DHS:0:$_UI_W}" "$NC"
     fi
 }
 
@@ -482,7 +507,7 @@ ask_psk() {
 }
 
 ask_service_name() {
-    local default_name="${1:-}" svc_name svc_file
+    local default_name="${1:-}" fmt="${2:-json}" svc_name svc_file
 
     while true; do
         ask LABEL "Service name" "$default_name"
@@ -519,7 +544,7 @@ ask_service_name() {
         break
     done
 
-    CONFIG_FMT="json"
+    CONFIG_FMT="$fmt"
     SERVICE_NAME="${LABEL}"
     SERVICE_FILE="${SYSTEMD_DIR}/${SERVICE_NAME}.service"
     CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.${CONFIG_FMT}"
@@ -571,6 +596,28 @@ validate_public_ip() {
     (( a != 192 || b != 0 || (c != 0 && c != 2) )) || return 1
     (( a != 198 || b != 51 || c != 100 )) || return 1
     (( a != 203 || b != 0 || c != 113 )) || return 1
+    return 0
+}
+
+check_tun_addr_collision() {
+    local la="$1" ra="$2" gw_ip="" hit=""
+    gw_ip=$(ip -4 route show default 2>/dev/null | awk '/default/ {for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}' | head -1 || true)
+    if [ -n "$gw_ip" ] && { [ "$la" = "$gw_ip" ] || [ "$ra" = "$gw_ip" ]; }; then
+        hit="default gateway (${gw_ip})"
+    fi
+    if [ -z "$hit" ]; then
+        local local_if_ip
+        local_if_ip=$(ip -4 -o addr show 2>/dev/null | awk -v a="$la" -v b="$ra" '
+            $2 !~ /^(lo|dc|dagger)/ {
+                split($4, p, "/");
+                if (p[1] == a || p[1] == b) { print $2 " (" p[1] ")"; exit }
+            }' || true)
+        [ -n "$local_if_ip" ] && hit="local interface ${local_if_ip}"
+    fi
+    if [ -n "$hit" ]; then
+        warn "TUN point-to-point IP (${la} <-> ${ra}) collides with ${hit} — starting this TUN can disrupt networking!"
+        return 1
+    fi
     return 0
 }
 
@@ -3385,9 +3432,32 @@ EOF
         ok "Service installed: ${SERVICE_NAME}"
         return 0
     fi
-    local extra_env=""
+    local extra_env="" tun_pre="" tun_post=""
     if [ -n "$SERVER_PUBLIC_IP" ]; then
         extra_env="Environment=DC_SERVER_PUBLIC_IP=${SERVER_PUBLIC_IP}"
+    fi
+    if [ "$TRANSPORT" = "tun" ]; then
+        local tun_spoof_meta tun_m="" tun_prof="" tun_l4="" tun_sd=""
+        tun_spoof_meta=$(python3 - "$CONFIG" <<'PY'
+import json, shlex, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+ipx = d.get("ipx") or {}
+print(f"tun_m={shlex.quote(str(d.get('mode', '')))}")
+print(f"tun_prof={shlex.quote(str(ipx.get('profile', '')))}")
+print(f"tun_l4={shlex.quote(str(ipx.get('l4_port', '')))}")
+print(f"tun_sd={shlex.quote(str(ipx.get('spoof_dst_ip', '')))}")
+PY
+) || true
+        eval "$tun_spoof_meta"
+        if [ "$tun_prof" = "tcp" ] && [ -n "$tun_sd" ] && [[ "$tun_l4" =~ ^[0-9]+$ ]] && validate_ip "$tun_sd"; then
+            local pflag="--dport"
+            [ "$tun_m" = "server" ] && pflag="--sport"
+            tun_pre="ExecStartPre=-/bin/sh -c 'iptables -t filter -C OUTPUT -d ${tun_sd}/32 -p tcp ${pflag} ${tun_l4} --tcp-flags RST RST -m comment --comment \"daggerconnect-spoof:${SERVICE_NAME}\" -j DROP 2>/dev/null || iptables -t filter -A OUTPUT -d ${tun_sd}/32 -p tcp ${pflag} ${tun_l4} --tcp-flags RST RST -m comment --comment \"daggerconnect-spoof:${SERVICE_NAME}\" -j DROP'"
+            tun_post="ExecStopPost=-/bin/sh -c 'iptables -t filter -D OUTPUT -d ${tun_sd}/32 -p tcp ${pflag} ${tun_l4} --tcp-flags RST RST -m comment --comment \"daggerconnect-spoof:${SERVICE_NAME}\" -j DROP 2>/dev/null || true'"
+        fi
     fi
     cat > "$SERVICE_FILE" << EOF
 [Unit]
@@ -3402,7 +3472,9 @@ Type=simple
 Environment=DC_CHANNEL=${CHANNEL:-release}
 Environment=DC_VERSION=${VERSION:-latest}
 ${extra_env}
+${tun_pre}
 ExecStart=${LAUNCHER} -c ${CONFIG}
+${tun_post}
 Restart=always
 RestartSec=10
 RestartPreventExitStatus=78
@@ -3426,7 +3498,7 @@ start_service() {
     local waited=0
     SERVICE_STARTED="false"
     systemctl restart "$SERVICE_NAME"
-    while [ "$waited" -lt 8 ]; do
+    while [ "$waited" -lt 3 ]; do
         sleep 1
         waited=$((waited + 1))
         systemctl is-active --quiet "$SERVICE_NAME" || break
@@ -3553,10 +3625,17 @@ install_server() {
     elif [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
         :
     elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
-        ask_num_range PORT "Remote Client listen port (avoid 80/443)" 8888 1 65535
-        if [ "$PORT" = "80" ] || [ "$PORT" = "443" ]; then
-            warn "Standard ports 80/443 are not recommended for quantom-paqet-x due to iptables NOTRACK/RST rules."
-        fi
+        while true; do
+            ask_num_range PORT "Remote Client listen port (avoid 22/80/443)" 8888 1 65535
+            if [ "$PORT" = "22" ]; then
+                warn "Port 22 is SSH — quantom-paqet-x iptables NOTRACK/RST rules will disrupt SSH!"
+                ask _PAQET_P22 "Use a different port? (y/n)" "y"
+                [ "$_PAQET_P22" = "n" ] || [ "$_PAQET_P22" = "N" ] || continue
+            elif [ "$PORT" = "80" ] || [ "$PORT" = "443" ]; then
+                warn "Standard ports 80/443 are not recommended for quantom-paqet-x due to iptables NOTRACK/RST rules."
+            fi
+            break
+        done
         echo ""
     else
         ask_num_range PORT "Listen port" 8443 1 65535
@@ -3580,6 +3659,10 @@ install_server() {
         dc6) ask_dc6_address server ;;
         ws|wss)
             ask WS_PATH "WebSocket path" "/ws"
+            case "$WS_PATH" in
+                /*) ;;
+                *) WS_PATH="/$WS_PATH" ;;
+            esac
             echo ""
             ;;
         http|https)
@@ -3612,13 +3695,40 @@ install_server() {
             ask_tun_encapsulation
             echo ""
             _DEFAULT_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)
-            ask TUN_LOCAL_IP "Server real IP" "${_DEFAULT_IP}"
-            ask_required TUN_PEER_IP "Client real IP"
+            while true; do
+                ask TUN_LOCAL_IP "Server real IP" "${_DEFAULT_IP}"
+                validate_ip "$TUN_LOCAL_IP" && break
+                warn "Enter a valid IPv4 address."
+            done
+            while true; do
+                ask_required TUN_PEER_IP "Client real IP"
+                if validate_ip "$TUN_PEER_IP" && [ "$TUN_PEER_IP" != "$TUN_LOCAL_IP" ]; then
+                    break
+                fi
+                warn "Enter a valid IPv4 address different from Server real IP."
+            done
             echo ""
-            ask_required TUN_LOCAL_ADDR  "TUN local IP   (server side, any IP, e.g. 10.0.0.1)"
-            ask_required TUN_REMOTE_ADDR "TUN remote IP  (client side, any IP, e.g. 10.0.0.2)"
-            TUN_LOCAL_ADDR="$(echo "$TUN_LOCAL_ADDR" | cut -d/ -f1)"
-            TUN_REMOTE_ADDR="$(echo "$TUN_REMOTE_ADDR" | cut -d/ -f1)"
+            while true; do
+                while true; do
+                    ask TUN_LOCAL_ADDR "TUN local IP   (server side, e.g. 10.254.254.1)" "10.254.254.1"
+                    TUN_LOCAL_ADDR="${TUN_LOCAL_ADDR%%/*}"
+                    validate_ip "$TUN_LOCAL_ADDR" && break
+                    warn "Enter a valid IPv4 address (no CIDR needed)."
+                done
+                while true; do
+                    ask TUN_REMOTE_ADDR "TUN remote IP  (client side, e.g. 10.254.254.2)" "10.254.254.2"
+                    TUN_REMOTE_ADDR="${TUN_REMOTE_ADDR%%/*}"
+                    if validate_ip "$TUN_REMOTE_ADDR" && [ "$TUN_REMOTE_ADDR" != "$TUN_LOCAL_ADDR" ]; then
+                        break
+                    fi
+                    warn "Enter a valid IPv4 address different from TUN local IP."
+                done
+                if check_tun_addr_collision "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR"; then
+                    break
+                fi
+                ask _TUN_USE_COLLIDE "Use these TUN IPs anyway? (y/n)" "n"
+                [ "$_TUN_USE_COLLIDE" = "y" ] && break
+            done
             echo ""
             ask TUN_IFACE "Network interface  (leave empty for auto-detect)" ""
             ask_tun_liveness
@@ -3630,8 +3740,24 @@ install_server() {
                 ask TUN_SPOOF_CHOICE "Enable IP Spoof (y/n)" "n"
             fi
             if [ "$TUN_SPOOF_CHOICE" = "y" ] || [ "$TUN_SPOOF_CHOICE" = "Y" ]; then
-                ask TUN_SPOOF_SRC "Spoof Source IP" ""
-                ask TUN_SPOOF_DST "Spoof Dest IP  " ""
+                info "Spoof sends raw packets with Spoof Source IP (requires datacenter/ISP without BCP38 egress drop)."
+                while true; do
+                    ask TUN_SPOOF_SRC "Spoof Source IP (blank = none)" ""
+                    [ -z "$TUN_SPOOF_SRC" ] && break
+                    validate_ip "$TUN_SPOOF_SRC" && break
+                    warn "Enter a valid IPv4 address."
+                done
+                while true; do
+                    ask TUN_SPOOF_DST "Spoof Dest IP   (blank = none)" ""
+                    [ -z "$TUN_SPOOF_DST" ] && break
+                    if validate_ip "$TUN_SPOOF_DST" && [ "$TUN_SPOOF_DST" != "$TUN_SPOOF_SRC" ]; then
+                        break
+                    fi
+                    warn "Enter a valid IPv4 address different from Spoof Source IP."
+                done
+                if [ -z "$TUN_SPOOF_SRC" ] && [ -z "$TUN_SPOOF_DST" ]; then
+                    warn "Both Spoof IPs were left blank; IP Spoof disabled."
+                fi
             else
                 TUN_SPOOF_SRC="" TUN_SPOOF_DST=""
             fi
@@ -3655,6 +3781,11 @@ install_server() {
     echo ""
 
     config_write_begin
+    if [ "$CONFIG_FMT" = "yaml" ]; then
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.json"
+    else
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     case "$TRANSPORT" in
         dc6)     write_server_config_dc6 "$PORT" "$PSK" "$DC6_IPV6" "${PORTS[@]}" ;;
         nova)    write_server_config_nova "$PORT" "$PSK" "${PORTS[@]}" || return 1 ;;
@@ -3779,10 +3910,17 @@ install_client() {
     elif [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
         :
     elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
-        ask_num_range PORT "Listen port (must match Server; avoid 80/443)" 8888 1 65535
-        if [ "$PORT" = "80" ] || [ "$PORT" = "443" ]; then
-            warn "Standard ports 80/443 are not recommended for quantom-paqet-x due to iptables NOTRACK/RST rules."
-        fi
+        while true; do
+            ask_num_range PORT "Listen port (must match Server; avoid 22/80/443)" 8888 1 65535
+            if [ "$PORT" = "22" ]; then
+                warn "Port 22 is SSH — quantom-paqet-x iptables NOTRACK/RST rules will disrupt SSH!"
+                ask _PAQET_P22 "Use a different port? (y/n)" "y"
+                [ "$_PAQET_P22" = "n" ] || [ "$_PAQET_P22" = "N" ] || continue
+            elif [ "$PORT" = "80" ] || [ "$PORT" = "443" ]; then
+                warn "Standard ports 80/443 are not recommended for quantom-paqet-x due to iptables NOTRACK/RST rules."
+            fi
+            break
+        done
         SERVER_PORT="$PORT"
         echo ""
     else
@@ -3804,6 +3942,10 @@ install_client() {
         dc6) ask_dc6_address client ;;
         ws|wss)
             ask WS_PATH "WebSocket path  (must match server)" "/ws"
+            case "$WS_PATH" in
+                /*) ;;
+                *) WS_PATH="/$WS_PATH" ;;
+            esac
             echo ""
             ;;
         http|https)
@@ -3859,13 +4001,40 @@ install_client() {
             ask_tun_encapsulation
             echo ""
             _DEFAULT_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)
-            ask TUN_LOCAL_IP "Client real IP" "${_DEFAULT_IP}"
-            ask_required TUN_PEER_IP "Server real IP"
+            while true; do
+                ask TUN_LOCAL_IP "Client real IP" "${_DEFAULT_IP}"
+                validate_ip "$TUN_LOCAL_IP" && break
+                warn "Enter a valid IPv4 address."
+            done
+            while true; do
+                ask_required TUN_PEER_IP "Server real IP"
+                if validate_ip "$TUN_PEER_IP" && [ "$TUN_PEER_IP" != "$TUN_LOCAL_IP" ]; then
+                    break
+                fi
+                warn "Enter a valid IPv4 address different from Client real IP."
+            done
             echo ""
-            ask_required TUN_LOCAL_ADDR  "TUN local IP   (client side, any IP, e.g. 10.0.0.2)"
-            ask_required TUN_REMOTE_ADDR "TUN remote IP  (server side, any IP, e.g. 10.0.0.1)"
-            TUN_LOCAL_ADDR="$(echo "$TUN_LOCAL_ADDR" | cut -d/ -f1)"
-            TUN_REMOTE_ADDR="$(echo "$TUN_REMOTE_ADDR" | cut -d/ -f1)"
+            while true; do
+                while true; do
+                    ask TUN_LOCAL_ADDR "TUN local IP   (client side, e.g. 10.254.254.2)" "10.254.254.2"
+                    TUN_LOCAL_ADDR="${TUN_LOCAL_ADDR%%/*}"
+                    validate_ip "$TUN_LOCAL_ADDR" && break
+                    warn "Enter a valid IPv4 address (no CIDR needed)."
+                done
+                while true; do
+                    ask TUN_REMOTE_ADDR "TUN remote IP  (server side, e.g. 10.254.254.1)" "10.254.254.1"
+                    TUN_REMOTE_ADDR="${TUN_REMOTE_ADDR%%/*}"
+                    if validate_ip "$TUN_REMOTE_ADDR" && [ "$TUN_REMOTE_ADDR" != "$TUN_LOCAL_ADDR" ]; then
+                        break
+                    fi
+                    warn "Enter a valid IPv4 address different from TUN local IP."
+                done
+                if check_tun_addr_collision "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR"; then
+                    break
+                fi
+                ask _TUN_USE_COLLIDE "Use these TUN IPs anyway? (y/n)" "n"
+                [ "$_TUN_USE_COLLIDE" = "y" ] && break
+            done
             echo ""
             ask TUN_IFACE "Network interface  (leave empty for auto-detect)" ""
             ask_tun_liveness
@@ -3877,8 +4046,24 @@ install_client() {
                 ask TUN_SPOOF_CHOICE "Enable IP Spoof (y/n)" "n"
             fi
             if [ "$TUN_SPOOF_CHOICE" = "y" ] || [ "$TUN_SPOOF_CHOICE" = "Y" ]; then
-                ask TUN_SPOOF_SRC "Spoof Source IP" ""
-                ask TUN_SPOOF_DST "Spoof Dest IP  " ""
+                info "Spoof sends raw packets with Spoof Source IP (must be swapped vs Server)."
+                while true; do
+                    ask TUN_SPOOF_SRC "Spoof Source IP (blank = none)" ""
+                    [ -z "$TUN_SPOOF_SRC" ] && break
+                    validate_ip "$TUN_SPOOF_SRC" && break
+                    warn "Enter a valid IPv4 address."
+                done
+                while true; do
+                    ask TUN_SPOOF_DST "Spoof Dest IP   (blank = none)" ""
+                    [ -z "$TUN_SPOOF_DST" ] && break
+                    if validate_ip "$TUN_SPOOF_DST" && [ "$TUN_SPOOF_DST" != "$TUN_SPOOF_SRC" ]; then
+                        break
+                    fi
+                    warn "Enter a valid IPv4 address different from Spoof Source IP."
+                done
+                if [ -z "$TUN_SPOOF_SRC" ] && [ -z "$TUN_SPOOF_DST" ]; then
+                    warn "Both Spoof IPs were left blank; IP Spoof disabled."
+                fi
             else
                 TUN_SPOOF_SRC="" TUN_SPOOF_DST=""
             fi
@@ -3894,6 +4079,11 @@ install_client() {
     echo ""
 
     config_write_begin
+    if [ "$CONFIG_FMT" = "yaml" ]; then
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.json"
+    else
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     case "$TRANSPORT" in
         dc6)     write_client_config_dc6 "$SERVER_IP" "$SERVER_PORT" "$PSK" "$DC6_IPV6" ;;
         nova)    write_client_config_nova "$SERVER_IP" "$SERVER_PORT" "$PSK" || return 1 ;;
@@ -4006,18 +4196,17 @@ format_service_badge() {
     esac
 }
 
-describe_service_meta() {
-    local svc_name="${1%.service}" cfg="" unit="${SYSTEMD_DIR}/${1%.service}.service"
-    cfg=$(get_service_config_path "$svc_name" 2>/dev/null || true)
-    python3 - "$cfg" "$unit" <<'PY'
+describe_services_meta_batch() {
+    [ "$#" -gt 0 ] || return 0
+    local svc sname cfg unit payload=""
+    for svc in "$@"; do
+        sname="${svc%.service}"
+        cfg=$(get_service_config_path "$sname" 2>/dev/null || true)
+        unit="${SYSTEMD_DIR}/${sname}.service"
+        payload+="${cfg}"$'\t'"${unit}"$'\n'
+    done
+    DC_META_PAYLOAD="$payload" python3 - <<'PY'
 import json, os, re, sys
-
-cfg_path = sys.argv[1] if len(sys.argv) > 1 else ""
-unit_path = sys.argv[2] if len(sys.argv) > 2 else ""
-
-role = "-"
-transport = "-"
-endpoint = "-"
 
 def clean(val):
     s = str(val if val is not None else "-").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
@@ -4226,40 +4415,39 @@ def extract_dc_meta(doc):
                 ep = f"-> {addr_val}" if addr_val != "-" else "-"
     return r, tr, ep
 
-unit_txt = ""
-if unit_path and os.path.isfile(unit_path):
+def inspect_one(cfg_path, unit_path):
+    role = "-"
+    transport = "-"
+    endpoint = "-"
+    unit_txt = ""
+    if unit_path and os.path.isfile(unit_path):
+        try:
+            with open(unit_path, encoding="utf-8", errors="replace") as f:
+                unit_txt = f.read()
+        except OSError:
+            pass
+    if not cfg_path or not os.path.isfile(cfg_path):
+        return role, transport, endpoint
     try:
-        with open(unit_path, encoding="utf-8", errors="replace") as f:
-            unit_txt = f.read()
+        with open(cfg_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
     except OSError:
-        pass
+        return role, transport, endpoint
 
-if not cfg_path or not os.path.isfile(cfg_path):
-    print(f"{role}\t{transport}\t{endpoint}")
-    sys.exit(0)
+    is_json_ext = cfg_path.lower().endswith(".json")
+    parsed_json = None
+    if is_json_ext or text.lstrip().startswith("{"):
+        try:
+            doc = json.loads(text)
+            if isinstance(doc, dict):
+                parsed_json = doc
+        except ValueError:
+            if is_json_ext:
+                return "-", "invalid-json", "-"
 
-try:
-    with open(cfg_path, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-except OSError:
-    print(f"{role}\t{transport}\t{endpoint}")
-    sys.exit(0)
+    if parsed_json is not None:
+        return extract_dc_meta(parsed_json)
 
-is_json_ext = cfg_path.lower().endswith(".json")
-parsed_json = None
-if is_json_ext or text.lstrip().startswith("{"):
-    try:
-        doc = json.loads(text)
-        if isinstance(doc, dict):
-            parsed_json = doc
-    except ValueError:
-        if is_json_ext:
-            print("-\tinvalid-json\t-")
-            sys.exit(0)
-
-if parsed_json is not None:
-    role, transport, endpoint = extract_dc_meta(parsed_json)
-else:
     parsed_yaml = None
     try:
         parsed_yaml = parse_simple_yaml(text)
@@ -4315,9 +4503,19 @@ else:
         if m_addr:
             addr = m_addr.group(1).strip()
             endpoint = f"-> {addr}" if role == "client" else addr
+    return role, transport, endpoint
 
-print(f"{clean(role)}\t{clean(transport)}\t{clean(endpoint)}")
+for line in os.environ.get("DC_META_PAYLOAD", "").splitlines():
+    parts = line.split("\t", 1)
+    cfg_p = parts[0] if len(parts) > 0 else ""
+    unit_p = parts[1] if len(parts) > 1 else ""
+    r, t, e = inspect_one(cfg_p, unit_p)
+    print(f"{clean(r)}\t{clean(t)}\t{clean(e)}")
 PY
+}
+
+describe_service_meta() {
+    describe_services_meta_batch "$1"
 }
 
 ensure_cron_restart_helper() {
@@ -4652,17 +4850,30 @@ show_status() {
         [ -t 1 ] && { clear 2>/dev/null || true; }
         hr "Service Status"
 
-        local -a names=() states=() badges=() roles=() transports=() endpoints=()
-        local running_count=0 max_name=12 i svc sname st bdg meta r t ep idx ep_disp
+        local -a names=() states=() badges=() roles=() transports=() endpoints=() _raw_states=() _meta_rows=()
+        local running_count=0 max_name=12 i svc sname st bdg r t ep idx ep_disp
         local svc_w tr_w ep_w box_inner row_str
 
-        for svc in "${SERVICES[@]}"; do
+        mapfile -t _raw_states < <(systemctl is-active "${SERVICES[@]}" 2>/dev/null || true)
+        mapfile -t _meta_rows < <(describe_services_meta_batch "${SERVICES[@]}")
+
+        for i in "${!SERVICES[@]}"; do
+            svc="${SERVICES[$i]}"
             sname="${svc%.service}"
-            st=$(get_service_state "$svc")
+            if [ "${#_raw_states[@]}" -eq "${#SERVICES[@]}" ]; then
+                case "${_raw_states[$i]}" in
+                    active)       st="running" ;;
+                    activating)   st="activating" ;;
+                    deactivating) st="stopping" ;;
+                    failed)       st="failed" ;;
+                    *)            st="stopped" ;;
+                esac
+            else
+                st=$(get_service_state "$svc")
+            fi
             [ "$st" = "running" ] && running_count=$((running_count + 1))
             bdg=$(format_service_badge "$st")
-            meta=$(describe_service_meta "$svc")
-            IFS=$'\t' read -r r t ep <<< "$meta"
+            IFS=$'\t' read -r r t ep <<< "${_meta_rows[$i]:--	-	-}"
             names+=("$sname")
             states+=("$st")
             badges+=("$bdg")
@@ -4674,7 +4885,7 @@ show_status() {
         [ "$max_name" -gt 16 ] && max_name=16
         svc_w="$max_name"
         tr_w=15
-        box_inner=$(( $(ui_width) - 4 ))
+        box_inner=$((_UI_W - 4))
         ep_w=$((box_inner - 5 - svc_w - 2 - 12 - 2 - 6 - 2 - tr_w - 2))
         [ "$ep_w" -lt 10 ] && ep_w=10
 
@@ -4783,7 +4994,8 @@ pick_service() {
         return 0
     fi
 
-    local i svc sname st bdg meta r t ep max_name=12 svc_w tr_w ep_w box_inner row_str
+    local i svc sname st bdg r t ep max_name=12 svc_w tr_w ep_w box_inner row_str
+    local -a _raw_states=() _meta_rows=()
     for svc in "${SERVICES[@]}"; do
         sname="${svc%.service}"
         [ "${#sname}" -gt "$max_name" ] && max_name="${#sname}"
@@ -4791,18 +5003,30 @@ pick_service() {
     [ "$max_name" -gt 16 ] && max_name=16
     svc_w="$max_name"
     tr_w=15
-    box_inner=$(( $(ui_width) - 4 ))
+    box_inner=$((_UI_W - 4))
     ep_w=$((box_inner - 5 - svc_w - 2 - 12 - 2 - 6 - 2 - tr_w - 2))
     [ "$ep_w" -lt 10 ] && ep_w=10
+
+    mapfile -t _raw_states < <(systemctl is-active "${SERVICES[@]}" 2>/dev/null || true)
+    mapfile -t _meta_rows < <(describe_services_meta_batch "${SERVICES[@]}")
 
     ui_box_top "Available Services" "${#SERVICES[@]} found"
     for i in "${!SERVICES[@]}"; do
         svc="${SERVICES[$i]}"
         sname="${svc%.service}"
-        st=$(get_service_state "$svc")
+        if [ "${#_raw_states[@]}" -eq "${#SERVICES[@]}" ]; then
+            case "${_raw_states[$i]}" in
+                active)       st="running" ;;
+                activating)   st="activating" ;;
+                deactivating) st="stopping" ;;
+                failed)       st="failed" ;;
+                *)            st="stopped" ;;
+            esac
+        else
+            st=$(get_service_state "$svc")
+        fi
         bdg=$(format_service_badge "$st")
-        meta=$(describe_service_meta "$svc")
-        IFS=$'\t' read -r r t ep <<< "$meta"
+        IFS=$'\t' read -r r t ep <<< "${_meta_rows[$i]:--	-	-}"
         [ "${#sname}" -gt "$svc_w" ] && sname="${sname:0:$((svc_w - 2))}.."
         [ "${#t}" -gt "$tr_w" ] && t="${t:0:$((tr_w - 2))}.."
         [ "${#ep}" -gt "$ep_w" ] && ep="${ep:0:$((ep_w - 3))}..."
@@ -5155,7 +5379,7 @@ elif tr == "tun":
     d["tun_ra"] = e["PAIR_TUN_LOCAL_ADDR"]
     d["tun_hb"] = int(e["PAIR_TUN_HB"])
     d["tun_idle"] = int(e["PAIR_TUN_IDLE"])
-    if e["PAIR_TUN_SPOOF_SRC"]:
+    if e["PAIR_TUN_SPOOF_SRC"] or e["PAIR_TUN_SPOOF_DST"]:
         d["tun_ss"] = e["PAIR_TUN_SPOOF_DST"]
         d["tun_sd"] = e["PAIR_TUN_SPOOF_SRC"]
 elif tr == "dc6":
@@ -5232,13 +5456,13 @@ PY
     CHANNEL="offline"; VERSION="v5.0.0"
     CLIENT_CONN_POOL="6"
     local def_name="dc-${TEST_ID//[^A-Za-z0-9_-]/-}"
-    ask_service_name "$def_name"
-    ask_pair_profile_id "$def_name"
     if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
         ensure_paqet_binary
-        CONFIG_FMT="yaml"
-        CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+        ask_service_name "$def_name" "yaml"
+    else
+        ask_service_name "$def_name"
     fi
+    ask_pair_profile_id "$def_name"
     echo ""
 
     if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
@@ -5281,8 +5505,11 @@ PY
     if [ "$TRANSPORT" = "tun" ]; then
         TUN_ENCAP="ipx"
         TUN_L4_PORT="$PORT"
-        TUN_LOCAL_ADDR="10.0.0.1"
-        TUN_REMOTE_ADDR="10.0.0.2"
+        if [ "$TUN_PROFILE" = "tcp" ] || [ "$TUN_PROFILE" = "udp" ]; then
+            ask_num_range TUN_L4_PORT "TUN L4 service port (match both ends)" "$PORT" 1 65535
+        fi
+        TUN_LOCAL_ADDR="10.254.254.1"
+        TUN_REMOTE_ADDR="10.254.254.2"
         TUN_IFACE=""
         TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
         TUN_HEARTBEAT_SEC="10"
@@ -5290,7 +5517,13 @@ PY
         TUN_SPOOF_SRC=""
         TUN_SPOOF_DST=""
         [ -n "$TUN_LOCAL_IP" ] || TUN_LOCAL_IP="$SERVER_PUBLIC_IP"
-        [ -n "$TUN_PEER_IP" ] || ask_required TUN_PEER_IP "Client real IP"
+        while [ -z "$TUN_PEER_IP" ] || ! validate_ip "$TUN_PEER_IP" || [ "$TUN_PEER_IP" = "$TUN_LOCAL_IP" ]; do
+            ask_required TUN_PEER_IP "Client real IP"
+            if ! validate_ip "$TUN_PEER_IP" || [ "$TUN_PEER_IP" = "$TUN_LOCAL_IP" ]; then
+                warn "Enter a valid IPv4 address different from Server real IP."
+                TUN_PEER_IP=""
+            fi
+        done
     fi
 
     if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
@@ -5319,6 +5552,11 @@ PY
     echo ""
 
     config_write_begin
+    if [ "$CONFIG_FMT" = "yaml" ]; then
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.json"
+    else
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     case "$TRANSPORT" in
         dc6)     write_server_config_dc6 "$PORT" "$PSK" "$DC6_IPV6" "${PORTS[@]}" ;;
         nova)    write_server_config_nova "$PORT" "$PSK" "${PORTS[@]}" || return 1 ;;
@@ -5428,6 +5666,11 @@ PY
 
     eval "$parsed"
     validate_label "$LABEL" || error "Invalid service name in pair link."
+    [[ "$SERVER_PORT" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$SERVER_PORT))" -ge 1 ] && [ "$((10#$SERVER_PORT))" -le 65535 ] || error "Invalid port in pair link."
+    SERVER_PORT=$((10#$SERVER_PORT))
+    if [ -n "$SERVER_IP" ]; then
+        validate_ip "$SERVER_IP" || error "Invalid server IP in pair link."
+    fi
     CHANNEL="offline"; VERSION="v5.0.0"; SERVER_PUBLIC_IP=""; CONFIG_FMT="json"
     local cfg_ext="json"
     if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
@@ -5436,17 +5679,21 @@ PY
         cfg_ext="yaml"
         VERSION=$("$PAQET_BIN" version 2>/dev/null | awk '/^Version:/ {print $2; exit}')
         VERSION="${VERSION:-latest}"
+        if [ "$SERVER_PORT" -eq 22 ]; then
+            warn "Pair link uses port 22 (SSH) — quantom-paqet-x iptables NOTRACK/RST rules will disrupt SSH!"
+            ask _PAQET_PAIR_P22 "Continue anyway? (y/n)" "n"
+            [ "$_PAQET_PAIR_P22" = "y" ] || [ "$_PAQET_PAIR_P22" = "Y" ] || error "Aborted to protect SSH on port 22."
+        fi
     fi
 
-    if [ -f "${SYSTEMD_DIR}/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ] || [ -f "${CONFIG_DIR}/${LABEL}.yaml" ]; then
+    if service_name_taken_by_system "$LABEL"; then
+        warn "System service exists with name ${LABEL}; please choose another service name."
+        ask_service_name "" "$cfg_ext"
+    elif [ -f "${SYSTEMD_DIR}/${LABEL}.service" ] || [ -f "${CONFIG_DIR}/${LABEL}.json" ] || [ -f "${CONFIG_DIR}/${LABEL}.yaml" ]; then
         warn "Service ${LABEL} already exists."
         ask OVERWRITE "Overwrite ${LABEL}? (y/n)" "n"
         if [ "$OVERWRITE" != "y" ] && [ "$OVERWRITE" != "Y" ]; then
-            ask_service_name ""
-            if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
-                CONFIG_FMT="yaml"
-                CONFIG="${CONFIG_DIR}/${SERVICE_NAME}.yaml"
-            fi
+            ask_service_name "" "$cfg_ext"
         else
             SERVICE_NAME="${LABEL}"
             SERVICE_FILE="${SYSTEMD_DIR}/${SERVICE_NAME}.service"
@@ -5461,14 +5708,46 @@ PY
     CERT_FILE=""; KEY_FILE=""
     if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
         SERVER_PORT="$XHTTP_ORIGIN_PORT"
+        [ -n "$XHTTP_PUBLIC_IP" ] || XHTTP_PUBLIC_IP=$(detect_server_public_ip 2>/dev/null || true)
         make_self_signed_cert "${XHTTP_CDN_HOST:-daggerconnect.local}"
+    fi
+
+    if [ "$TRANSPORT" = "dc6" ] && [ -z "$DC6_IPV6" ]; then
+        warn "Server IPv6 was not included in the pair link."
+        ask_dc6_address client
     fi
 
     if [ "$TRANSPORT" = "tun" ]; then
         [ -n "$TUN_PEER_IP" ] || TUN_PEER_IP="$SERVER_IP"
+        validate_ip "$TUN_PEER_IP" || error "Invalid server wire IP in pair link."
         TUN_LOCAL_IP=$(ip -4 route get "$TUN_PEER_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' | head -1)
         [ -n "$TUN_LOCAL_IP" ] || TUN_LOCAL_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' | head -1)
-        [ -n "$TUN_LOCAL_IP" ] || ask_required TUN_LOCAL_IP "Client real IP"
+        while [ -z "$TUN_LOCAL_IP" ] || ! validate_ip "$TUN_LOCAL_IP" || [ "$TUN_LOCAL_IP" = "$TUN_PEER_IP" ]; do
+            [ "$TUN_LOCAL_IP" = "$TUN_PEER_IP" ] && warn "Client real IP cannot match Server real IP (${TUN_PEER_IP})."
+            ask_required TUN_LOCAL_IP "Client real IP"
+        done
+        TUN_LOCAL_ADDR="${TUN_LOCAL_ADDR%%/*}"
+        TUN_REMOTE_ADDR="${TUN_REMOTE_ADDR%%/*}"
+        validate_ip "$TUN_LOCAL_ADDR" || error "Invalid TUN local IP in pair link."
+        validate_ip "$TUN_REMOTE_ADDR" || error "Invalid TUN remote IP in pair link."
+        [ "$TUN_LOCAL_ADDR" != "$TUN_REMOTE_ADDR" ] || error "TUN local and remote IPs in pair link must differ."
+        if [ -n "$TUN_SPOOF_SRC" ]; then
+            validate_ip "$TUN_SPOOF_SRC" || error "Invalid TUN spoof source IP in pair link."
+        fi
+        if [ -n "$TUN_SPOOF_DST" ]; then
+            validate_ip "$TUN_SPOOF_DST" || error "Invalid TUN spoof destination IP in pair link."
+        fi
+        if [ -n "$TUN_SPOOF_SRC" ] && [ -n "$TUN_SPOOF_DST" ] && [ "$TUN_SPOOF_SRC" = "$TUN_SPOOF_DST" ]; then
+            error "TUN spoof source and destination IPs cannot be identical."
+        fi
+        if ! check_tun_addr_collision "$TUN_LOCAL_ADDR" "$TUN_REMOTE_ADDR"; then
+            ask _TUN_PAIR_COLLIDE "Continue anyway? (y/n)" "n"
+            [ "$_TUN_PAIR_COLLIDE" = "y" ] || [ "$_TUN_PAIR_COLLIDE" = "Y" ] || \
+                error "Aborted to protect local network routing. Use non-colliding TUN IPs (e.g. 10.254.254.1 / 10.254.254.2) on the Server."
+        fi
+        if [ -n "$TUN_SPOOF_SRC" ]; then
+            warn "Spoof src=${TUN_SPOOF_SRC} active — requires Foreign VPS/ISP without BCP38 anti-spoof egress drops."
+        fi
         TUN_IFACE=""
         TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
     fi
@@ -5484,11 +5763,26 @@ PY
 
     info "Service   : ${SERVICE_NAME}"
     info "Transport : ${TRANSPORT}${QM_PROFILE:+ (${QM_PROFILE})}"
-    info "Server    : ${SERVER_IP}:${SERVER_PORT}"
+    if [ "$TRANSPORT" = "tun" ]; then
+        info "Server    : ${TUN_PEER_IP} (Wire ${TUN_LOCAL_IP} -> ${TUN_PEER_IP})"
+        info "TUN       : ${TUN_NAME} (${TUN_ENCAP}/${TUN_PROFILE}${TUN_DCPI:+ | DCPI:${TUN_DCPI}}) ${TUN_LOCAL_ADDR} <-> ${TUN_REMOTE_ADDR}"
+        if [ -n "$TUN_SPOOF_SRC" ] || [ -n "$TUN_SPOOF_DST" ]; then
+            info "Spoof     : src=${TUN_SPOOF_SRC:-none}  dst=${TUN_SPOOF_DST:-none} (swapped from server)"
+        fi
+    elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        info "Listener  : 0.0.0.0:${SERVER_PORT} (${PAQET_IFACE} ${PAQET_LOCAL_IP})"
+    else
+        info "Server    : ${SERVER_IP}:${SERVER_PORT}"
+    fi
     info "Profile   : ${PAIR_PROFILE_ID}"
     echo ""
 
     config_write_begin
+    if [ "$CONFIG_FMT" = "yaml" ]; then
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.json"
+    else
+        rm -f "${CONFIG_DIR}/${SERVICE_NAME}.yaml"
+    fi
     case "$TRANSPORT" in
         dc6)     write_client_config_dc6 "$SERVER_IP" "$SERVER_PORT" "$PSK" "$DC6_IPV6" ;;
         nova)    write_client_config_nova "$SERVER_IP" "$SERVER_PORT" "$PSK" || return 1 ;;
@@ -5521,7 +5815,19 @@ PY
     ui_box_top "Auto-Paired Client Summary" "${SERVICE_NAME}"
     ui_box_kv "Service" "${SERVICE_NAME}" "$C_WHITE" 13
     ui_box_kv "Transport" "${TRANSPORT}${QM_PROFILE:+ (${QM_PROFILE})}" "$C_ACCENT2" 13
-    ui_box_kv "Server" "${SERVER_IP}:${SERVER_PORT}" "$C_ACCENT" 13
+    if [ "$TRANSPORT" = "tun" ]; then
+        ui_box_kv "Server" "${TUN_PEER_IP} (${TUN_ENCAP}/${TUN_PROFILE})" "$C_ACCENT" 13
+        ui_box_kv "TUN" "${TUN_NAME}: ${TUN_LOCAL_ADDR} <-> ${TUN_REMOTE_ADDR}" "$C_WHITE" 13
+        if [ -n "$TUN_SPOOF_SRC" ] || [ -n "$TUN_SPOOF_DST" ]; then
+            ui_box_kv "Spoof" "src=${TUN_SPOOF_SRC:-none} dst=${TUN_SPOOF_DST:-none}" "$C_GOLD" 13
+        fi
+    elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        ui_box_kv "Listener" "0.0.0.0:${SERVER_PORT} (${PAQET_IFACE} ${PAQET_LOCAL_IP})" "$C_ACCENT" 13
+        ui_box_kv "GW MAC" "${PAQET_ROUTER_MAC}" "$C_GOLD" 13
+        ui_box_kv "KCP" "${PAQET_MODE} | ${PAQET_BLOCK} | MTU ${PAQET_MTU}" "$C_WHITE" 13
+    else
+        ui_box_kv "Server" "${SERVER_IP}:${SERVER_PORT}" "$C_ACCENT" 13
+    fi
     ui_box_kv "Config" "${CONFIG}" "$C_MUTED" 13
     ui_box_kv "Logs" "journalctl -u ${SERVICE_NAME} -f" "$C_MUTED" 13
     ui_box_bottom
@@ -5710,12 +6016,15 @@ show_banner() {
     dash_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") {print $(i+1); exit}}' || true)
     [ -z "$dash_ip" ] && dash_ip="local"
 
-    while IFS= read -r svc; do
-        [ -n "$svc" ] || continue
-        svc_total=$((svc_total + 1))
-        s_state=$(systemctl is-active "$svc" 2>/dev/null || true)
-        [ "$s_state" = "active" ] && svc_running=$((svc_running + 1))
-    done < <(list_services 2>/dev/null || true)
+    ui_init_cache
+    local -a _svcs=()
+    mapfile -t _svcs < <(list_services 2>/dev/null || true)
+    svc_total=${#_svcs[@]}
+    if [ "$svc_total" -gt 0 ]; then
+        while IFS= read -r s_state; do
+            [ "$s_state" = "active" ] && svc_running=$((svc_running + 1))
+        done < <(systemctl is-active "${_svcs[@]}" 2>/dev/null || true)
+    fi
 
     if [ "$svc_total" -eq 0 ]; then
         svc_pill="${C_MUTED}${SYM_OFF} 0/0${NC}"
@@ -5745,51 +6054,43 @@ show_banner() {
         ui_box_center "${LOGO_D1}██║  ██║${NC}${LOGO_D2}██╔══██║ ${NC}${LOGO_D3}██║   ██║${NC}${LOGO_D4}██║   ██║${NC}${LOGO_D5}██╔══╝  ${NC}${LOGO_D6}██╔══██╗${NC}"
         ui_box_center "${LOGO_D1}██████╔╝${NC}${LOGO_D2}██║  ██║ ${NC}${LOGO_D3}╚██████╔╝${NC}${LOGO_D4}╚██████╔╝${NC}${LOGO_D5}███████╗${NC}${LOGO_D6}██║  ██║${NC}"
         ui_box_center "${LOGO_D1}╚═════╝ ${NC}${LOGO_D2}╚═╝  ╚═╝ ${NC}${LOGO_D3} ╚═════╝ ${NC}${LOGO_D4} ╚═════╝ ${NC}${LOGO_D5}╚══════╝${NC}${LOGO_D6}╚═╝  ╚═╝${NC}"
-        ui_box_center "${LOGO_T1}████████╗${NC}${LOGO_T2}██╗   ██╗${NC}${LOGO_T3}███╗   ██╗${NC}${LOGO_T4}███╗   ██╗${NC}${LOGO_T5}███████╗${NC}${LOGO_T6}██╗     ${NC}"
-        ui_box_center "${LOGO_T1}╚══██╔══╝${NC}${LOGO_T2}██║   ██║${NC}${LOGO_T3}████╗  ██║${NC}${LOGO_T4}████╗  ██║${NC}${LOGO_T5}██╔════╝${NC}${LOGO_T6}██║     ${NC}"
-        ui_box_center "${LOGO_T1}   ██║   ${NC}${LOGO_T2}██║   ██║${NC}${LOGO_T3}██╔██╗ ██║${NC}${LOGO_T4}██╔██╗ ██║${NC}${LOGO_T5}█████╗  ${NC}${LOGO_T6}██║     ${NC}"
-        ui_box_center "${LOGO_T1}   ██║   ${NC}${LOGO_T2}██║   ██║${NC}${LOGO_T3}██║╚██╗██║${NC}${LOGO_T4}██║╚██╗██║${NC}${LOGO_T5}██╔══╝  ${NC}${LOGO_T6}██║     ${NC}"
-        ui_box_center "${LOGO_T1}   ██║   ${NC}${LOGO_T2}╚██████╔╝${NC}${LOGO_T3}██║ ╚████║${NC}${LOGO_T4}██║ ╚████║${NC}${LOGO_T5}███████╗${NC}${LOGO_T6}███████╗${NC}"
-        ui_box_center "${LOGO_T1}   ╚═╝   ${NC}${LOGO_T2} ╚═════╝ ${NC}${LOGO_T3}╚═╝  ╚═══╝${NC}${LOGO_T4}╚═╝  ╚═══╝${NC}${LOGO_T5}╚══════╝${NC}${LOGO_T6}╚══════╝${NC}"
     else
         ui_box_center "${LOGO_D1} ___   ${NC}${LOGO_D2}  _   ${NC}${LOGO_D3} ___  ${NC}${LOGO_D4} ___  ${NC}${LOGO_D5}___ ${NC}${LOGO_D6}___  ${NC}"
         ui_box_center "${LOGO_D1}|   \\  ${NC}${LOGO_D2} /_\\  ${NC}${LOGO_D3}/ __| ${NC}${LOGO_D4}/ __| ${NC}${LOGO_D5}| __|${NC}${LOGO_D6}| _ \\ ${NC}"
         ui_box_center "${LOGO_D1}| |) | ${NC}${LOGO_D2}/ _ \\ ${NC}${LOGO_D3}| (_ |${NC}${LOGO_D4}| (_ |${NC}${LOGO_D5}| _| ${NC}${LOGO_D6}|   / ${NC}"
         ui_box_center "${LOGO_D1}|___/  ${NC}${LOGO_D2}/_/ \\_\\${NC}${LOGO_D3}\\___| ${NC}${LOGO_D4}\\___| ${NC}${LOGO_D5}|___|${NC}${LOGO_D6}|_|_\\ ${NC}"
-        ui_box_center "${LOGO_T1} _____ ${NC}${LOGO_T2}_   _ ${NC}${LOGO_T3}_  _ ${NC}${LOGO_T4}_  _ ${NC}${LOGO_T5}___ ${NC}${LOGO_T6}_    ${NC}"
-        ui_box_center "${LOGO_T1}|_   _|${NC}${LOGO_T2}| | | |${NC}${LOGO_T3}| \\| |${NC}${LOGO_T4}| \\| |${NC}${LOGO_T5}| __|${NC}${LOGO_T6}| |   ${NC}"
-        ui_box_center "${LOGO_T1}  | |  ${NC}${LOGO_T2}| |_| |${NC}${LOGO_T3}| .\` |${NC}${LOGO_T4}| .\` |${NC}${LOGO_T5}| _| ${NC}${LOGO_T6}| |__ ${NC}"
-        ui_box_center "${LOGO_T1}  |_|  ${NC}${LOGO_T2} \\___/ ${NC}${LOGO_T3}|_|\\_|${NC}${LOGO_T4}|_|\\_|${NC}${LOGO_T5}|___|${NC}${LOGO_T6}|____|${NC}"
     fi
+    ui_box_center "${LOGO_T1}T U N N E L${NC}  ${C_MUTED}${SYM_SEP}${NC}  ${C_ACCENT2}${SYM_DIA} Patched By @CyberPatcher${NC}  ${C_MUTED}${SYM_SEP}${NC}  ${C_ACCENT}v5.0.0${NC}"
     ui_box_sep
-    ui_box_center "${C_ACCENT2}${SYM_DIA} Patched By @CyberPatcher${NC}  ${C_MUTED}|${NC}  ${C_ACCENT}UI v5.0.0${NC}  ${C_MUTED}|${NC}  ${C_WHITE}Offline${NC}  ${C_MUTED}|${NC}  ${C_ACCENT2}@DaggerConnect${NC}"
     ui_box_center "${C_MUTED}IPv4:${NC} ${C_WHITE}${dash_ip}${NC}  ${C_MUTED}|${NC}  ${C_MUTED}Tunnels:${NC} ${svc_pill}  ${C_MUTED}|${NC}  ${C_MUTED}Core:${NC} ${core_pill}  ${C_MUTED}|${NC}  ${C_MUTED}Paqet:${NC} ${paqet_pill}"
     ui_box_bottom
 }
 
 ui_menu_row() {
-    local left="$1" right="$2" w inner col_w
-    w=$(ui_width)
-    inner=$((w - 4))
+    local left="$1" right="$2" inner="$((_UI_W - 4))" col_w lpad rpad
     col_w=$(( (inner - 3) / 2 ))
-    ui_box_line "$(ui_pad_visible "$left" "$col_w") ${C_BORDER}${BOX_V}${NC} $(ui_pad_visible "$right" "$col_w")"
+    _ui_set_vlen "$left";  lpad=$((col_w - _UI_VLEN)); [ "$lpad" -lt 0 ] && lpad=0
+    _ui_set_vlen "$right"; rpad=$((col_w - _UI_VLEN)); [ "$rpad" -lt 0 ] && rpad=0
+    ui_box_line "${left}${_UI_SPACES:0:$lpad} ${C_BORDER}${BOX_V}${NC} ${right}${_UI_SPACES:0:$rpad}"
 }
 
 show_menu() {
-    echo ""
-    ui_box_top "Command Center" "Select 0-12"
-    ui_menu_row "${C_ACCENT}${SYM_DIA} DEPLOY${NC}"                                        "${C_GOLD}${SYM_STAR} DIAGNOSE${NC}"
-    ui_menu_row "  ${C_GOLD}[ 1]${NC} ${C_WHITE}Install Server${NC}  ${C_MUTED}(Entry)${NC}"  "  ${C_GOLD}[11]${NC} ${C_WHITE}Tunnel Tester${NC}   ${C_ACCENT}(20 protos)${NC}"
-    ui_menu_row "  ${C_GOLD}[ 2]${NC} ${C_WHITE}Install Client${NC}  ${C_MUTED}(Exit)${NC}"   "${C_ACCENT2}${SYM_DIA} SYSTEM${NC}"
-    ui_menu_row "${C_ACCENT}${SYM_DIA} MANAGE${NC}"                                        "  ${C_GOLD}[ 8]${NC} ${C_WHITE}Remove Service${NC}"
-    ui_menu_row "  ${C_GOLD}[ 3]${NC} ${C_WHITE}Service Status${NC}  ${C_MUTED}(Panel)${NC}"  "  ${C_GOLD}[ 9]${NC} ${C_WHITE}Core Version${NC}"
-    ui_menu_row "  ${C_GOLD}[ 4]${NC} ${C_WHITE}Service Control${NC}"                         "  ${C_GOLD}[10]${NC} ${C_WHITE}Reinstall Core${NC}"
-    ui_menu_row "  ${C_GOLD}[ 5]${NC} ${C_WHITE}Edit Config${NC}"                             "  ${C_GOLD}[12]${NC} ${C_WHITE}Update Panel & Core${NC}"
-    ui_menu_row "${C_ACCENT}${SYM_DIA} LOGS${NC}"                                          "${C_MUTED}${SYM_DIA} SESSION${NC}"
-    ui_menu_row "  ${C_GOLD}[ 6]${NC} ${C_WHITE}Recent Logs${NC}     ${C_MUTED}(Last 80)${NC}" "  ${C_ERR}[ 0]${NC} ${C_MUTED}Exit Panel${NC}"
-    ui_menu_row "  ${C_GOLD}[ 7]${NC} ${C_WHITE}Live Logs${NC}       ${C_MUTED}(Follow)${NC}"  ""
-    ui_box_bottom
-    echo ""
+    {
+        echo ""
+        ui_box_top "Command Center" "Select 0-12"
+        ui_menu_row "${C_ACCENT}${SYM_DIA} DEPLOY${NC}"                                        "${C_GOLD}${SYM_STAR} DIAGNOSE${NC}"
+        ui_menu_row "  ${C_GOLD}[ 1]${NC} ${C_WHITE}Install Server${NC}  ${C_MUTED}(Entry)${NC}"  "  ${C_GOLD}[11]${NC} ${C_WHITE}Tunnel Tester${NC}   ${C_ACCENT}(20 protos)${NC}"
+        ui_menu_row "  ${C_GOLD}[ 2]${NC} ${C_WHITE}Install Client${NC}  ${C_MUTED}(Exit)${NC}"   "${C_ACCENT2}${SYM_DIA} SYSTEM${NC}"
+        ui_menu_row "${C_ACCENT}${SYM_DIA} MANAGE${NC}"                                        "  ${C_GOLD}[ 8]${NC} ${C_WHITE}Remove Service${NC}"
+        ui_menu_row "  ${C_GOLD}[ 3]${NC} ${C_WHITE}Service Status${NC}  ${C_MUTED}(Panel)${NC}"  "  ${C_GOLD}[ 9]${NC} ${C_WHITE}Core Version${NC}"
+        ui_menu_row "  ${C_GOLD}[ 4]${NC} ${C_WHITE}Service Control${NC}"                         "  ${C_GOLD}[10]${NC} ${C_WHITE}Reinstall Core${NC}"
+        ui_menu_row "  ${C_GOLD}[ 5]${NC} ${C_WHITE}Edit Config${NC}"                             "  ${C_GOLD}[12]${NC} ${C_WHITE}Update Panel & Core${NC}"
+        ui_menu_row "${C_ACCENT}${SYM_DIA} LOGS${NC}"                                          "${C_MUTED}${SYM_DIA} SESSION${NC}"
+        ui_menu_row "  ${C_GOLD}[ 6]${NC} ${C_WHITE}Recent Logs${NC}     ${C_MUTED}(Last 80)${NC}" "  ${C_ERR}[ 0]${NC} ${C_MUTED}Exit Panel${NC}"
+        ui_menu_row "  ${C_GOLD}[ 7]${NC} ${C_WHITE}Live Logs${NC}       ${C_MUTED}(Follow)${NC}"  ""
+        ui_box_bottom
+        echo ""
+    }
     ask CHOICE "Select option [0-12]" ""
 }
 
@@ -5808,11 +6109,11 @@ if [ "${BASH_SOURCE[0]}" != "${0}" ]; then
     return 0 2>/dev/null || true
 fi
 
-show_branding
-[ "$EUID" -ne 0 ] && { echo -e "${RED}[ERR ]${NC}  Run as root: sudo bash install.sh"; exit 1; }
+[ "$EUID" -ne 0 ] && { show_branding; echo -e "${RED}[ERR ]${NC}  Run as root: sudo bash install.sh"; exit 1; }
 ensure_runtime_dependencies
 
 if [ "${1:-}" = "--pair" ]; then
+    show_branding
     [ -n "${2:-}" ] || error "Usage: $0 --pair <dc-pair://...>"
     install_client_from_pair "$2"
     exit $?
