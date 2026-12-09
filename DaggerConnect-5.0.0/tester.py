@@ -3,12 +3,14 @@
 
 import argparse
 import base64
+import glob
 import hmac
 import http.server
 import ipaddress
 import json
 import os
 import pathlib
+import random
 import re
 import secrets
 import shutil
@@ -162,6 +164,210 @@ def pick_free_tcp_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def scan_occupied_resources(cfg_dir=None):
+    """Collect busy OS sockets, configured DaggerConnect ports, TUN IPs/routes, and interfaces."""
+    cfg_dir = cfg_dir or os.environ.get("CONFIG_DIR", "/etc/DaggerConnect")
+    busy_ports = set()
+    for kind, pth in (("tcp", "/proc/net/tcp"), ("tcp", "/proc/net/tcp6"), ("udp", "/proc/net/udp"), ("udp", "/proc/net/udp6")):
+        try:
+            with open(pth, encoding="utf-8", errors="ignore") as f:
+                for ln in f.readlines()[1:]:
+                    cols = ln.split()
+                    if len(cols) < 4 or ":" not in cols[1]:
+                        continue
+                    p = int(cols[1].rsplit(":", 1)[1], 16)
+                    if p > 0 and (kind == "udp" or cols[3] == "0A"):
+                        busy_ports.add(p)
+        except OSError:
+            pass
+
+    tun_ips = set()
+    tun_names = set()
+    routes = []
+
+    def add_addr_port(v):
+        m = re.search(r":(\d{1,5})$", str(v or "").strip())
+        if m:
+            pv = int(m.group(1))
+            if 1 <= pv <= 65535:
+                busy_ports.add(pv)
+
+    if cfg_dir and os.path.isdir(cfg_dir):
+        for fp in glob.glob(os.path.join(cfg_dir, "*.json")) + glob.glob(os.path.join(cfg_dir, "*.yaml")):
+            try:
+                txt = open(fp, encoding="utf-8", errors="ignore").read()
+            except OSError:
+                continue
+            doc = None
+            if fp.endswith(".json") or txt.lstrip().startswith("{"):
+                try:
+                    doc = json.loads(txt)
+                except Exception:
+                    doc = None
+            if isinstance(doc, dict):
+                tr = str(doc.get("transport", ""))
+                for lst in (doc.get("listeners") or []):
+                    if isinstance(lst, dict):
+                        addr = str(lst.get("addr", ""))
+                        add_addr_port(addr)
+                        m = re.search(r":(\d{1,5})$", addr)
+                        if m and tr == "quantum+":
+                            busy_ports.add(min(65535, int(m.group(1)) + 10000))
+                        for mp in (lst.get("maps") or []):
+                            if isinstance(mp, dict):
+                                add_addr_port(mp.get("bind"))
+                s5 = doc.get("socks5")
+                if isinstance(s5, dict) and s5.get("enabled"):
+                    add_addr_port(s5.get("bind"))
+                cdn = (doc.get("xhttp") or {}).get("cdn") or {}
+                if isinstance(cdn, dict) and cdn.get("enabled"):
+                    add_addr_port(cdn.get("origin_bind"))
+                ipx = doc.get("ipx") or {}
+                if isinstance(ipx, dict) and ipx.get("l4_port"):
+                    try:
+                        busy_ports.add(int(ipx["l4_port"]))
+                    except Exception:
+                        pass
+                tun = doc.get("tun") or {}
+                if isinstance(tun, dict):
+                    for k in ("local_addr", "remote_addr"):
+                        ip_s = str(tun.get(k, "")).split("/")[0].strip()
+                        if ip_s:
+                            tun_ips.add(ip_s)
+                    if tun.get("name"):
+                        tun_names.add(str(tun["name"]).strip())
+            else:
+                for m in re.finditer(r'(?m)^\s*(?:listen|origin_bind):\s*"?([^"\n]+)"?\s*$', txt):
+                    add_addr_port(m.group(1))
+                for m in re.finditer(r'(?m)^\s*-\s*listen:\s*"?([^"\n]+)"?\s*$', txt):
+                    add_addr_port(m.group(1))
+                in_l = False
+                for ln in txt.splitlines():
+                    if re.match(r'^listen:\s*$', ln):
+                        in_l = True; continue
+                    if in_l:
+                        m = re.match(r'^\s+addr:\s*"?([^"\s]+)"?', ln)
+                        if m:
+                            add_addr_port(m.group(1)); in_l = False
+                        elif not ln.startswith((" ", "\t")):
+                            in_l = False
+                for m in re.finditer(r'(?m)^\s*(?:local_addr|remote_addr):\s*"?(\d+\.\d+\.\d+\.\d+)', txt):
+                    tun_ips.add(m.group(1))
+                m = re.search(r'(?m)^\s*l4_port:\s*(\d+)', txt)
+                if m:
+                    busy_ports.add(int(m.group(1)))
+                for m in re.finditer(r'(?m)^\s+name:\s*"?([A-Za-z0-9_-]{1,15})"?', txt):
+                    tun_names.add(m.group(1))
+
+    try:
+        tun_names.update(os.listdir("/sys/class/net"))
+    except OSError:
+        pass
+    try:
+        out = subprocess.check_output(["ip", "-4", "route", "show"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for ln in out.splitlines():
+            toks = ln.split()
+            if "via" in toks and toks.index("via") + 1 < len(toks):
+                tun_ips.add(toks[toks.index("via") + 1])
+            if toks and "/" in toks[0]:
+                try:
+                    routes.append(ipaddress.IPv4Network(toks[0], strict=False))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["ip", "-4", "-o", "addr", "show"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for ln in out.splitlines():
+            cols = ln.split()
+            if len(cols) >= 4:
+                tun_ips.add(cols[3].split("/")[0])
+                try:
+                    routes.append(ipaddress.IPv4Network(cols[3], strict=False))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+
+    return {"ports": busy_ports, "tun_ips": tun_ips, "tun_names": tun_names, "routes": routes}
+
+
+def _can_bind_both(port):
+    for sock_t in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        try:
+            with socket.socket(socket.AF_INET, sock_t) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def pick_smart_free_port(preferred=None, exclude=None, need_quantum_plus=False, scan=None):
+    scan = scan or scan_occupied_resources()
+    busy = scan["ports"] | set(exclude or ()) | {22, 80, 443}
+    def ok(p):
+        if p < 1024 or p > 65535 or p in busy or not _can_bind_both(p):
+            return False
+        if need_quantum_plus:
+            qp = min(65535, p + 10000)
+            if qp in busy or not _can_bind_both(qp):
+                return False
+        return True
+    if preferred is not None and ok(int(preferred)):
+        return int(preferred)
+    hi = 54000 if need_quantum_plus else 61000
+    for _ in range(120):
+        cand = random.randint(10000, hi)
+        if ok(cand):
+            return cand
+    for cand in range(10000, 65000):
+        if ok(cand):
+            return cand
+    return preferred if preferred is not None else pick_free_tcp_port()
+
+
+def pick_free_tun_resources(extra_ips=None, extra_names=None, scan=None):
+    scan = scan or scan_occupied_resources()
+    busy_ips = scan["tun_ips"] | set(extra_ips or ())
+    busy_names = scan["tun_names"] | set(extra_names or ())
+    routes = scan["routes"]
+
+    def pair_free(a, b):
+        if a in busy_ips or b in busy_ips:
+            return False
+        ia, ib = ipaddress.IPv4Address(a), ipaddress.IPv4Address(b)
+        return not any(net.prefixlen >= 8 and (ia in net or ib in net) for net in routes)
+
+    chosen_la, chosen_ra = "10.255.254.1", "10.255.254.2"
+    found = False
+    for second in (255, 253, 252, 251, 254):
+        for third in range(254, 0, -1):
+            a, b = f"10.{second}.{third}.1", f"10.{second}.{third}.2"
+            if pair_free(a, b):
+                chosen_la, chosen_ra = a, b
+                found = True
+                break
+        if found:
+            break
+
+    def pick_name(base):
+        if base not in busy_names:
+            busy_names.add(base)
+            return base
+        for n in range(1, 999):
+            cand = f"dctst{n}"[:15]
+            if cand not in busy_names:
+                busy_names.add(cand)
+                return cand
+        return base
+
+    srv_name = pick_name("dctst0")
+    # Client and Server live on different hosts, pick distinct safe names
+    cli_name = "dctst0" if "dctst0" not in (extra_names or ()) else pick_name("dctstc0")
+    return chosen_la, chosen_ra, srv_name, cli_name
 
 
 def detect_local_ipv4(target_ip="1.1.1.1"):
@@ -645,9 +851,9 @@ def build_core_config(role, spec, ctx):
                 "listeners": [{"addr": f"0.0.0.0:{tp}", "transport": "tun", "maps": maps}],
                 "tun": {
                     "encapsulation": "ipx",
-                    "name": "dctst0",
-                    "local_addr": "10.254.254.1",
-                    "remote_addr": "10.254.254.2",
+                    "name": ctx.get("srv_tun_name", "dctst0"),
+                    "local_addr": ctx.get("tun_la", "10.255.254.1"),
+                    "remote_addr": ctx.get("tun_ra", "10.255.254.2"),
                     "encrypt": True,
                     "heartbeat_sec": 5,
                     "idle_timeout_sec": 20,
@@ -675,9 +881,9 @@ def build_core_config(role, spec, ctx):
             "paths": [{"transport": "tun", "addr": f"{srv_ip}:{tp}", "retry_interval": 1, "dial_timeout": 10}],
             "tun": {
                 "encapsulation": "ipx",
-                "name": "dctst0",
-                "local_addr": "10.254.254.2",
-                "remote_addr": "10.254.254.1",
+                "name": ctx.get("cli_tun_name", "dctst0"),
+                "local_addr": ctx.get("tun_ra", "10.255.254.2"),
+                "remote_addr": ctx.get("tun_la", "10.255.254.1"),
                 "encrypt": True,
                 "heartbeat_sec": 5,
                 "idle_timeout_sec": 20,
@@ -1484,9 +1690,19 @@ def run_server_mode(args):
     psk = secrets.token_hex(32)
     token = secrets.token_hex(12)
     cert, key = generate_self_signed_cert(workdir)
+    srv_scan = scan_occupied_resources()
+    smart_ctrl = pick_smart_free_port(args.ctrl_port, scan=srv_scan)
+    if smart_ctrl != args.ctrl_port:
+        cprint(f"{YELLOW}  ! Control port {args.ctrl_port} busy — switched to free port {smart_ctrl}{NC}")
+        args.ctrl_port = smart_ctrl
+    smart_tp = pick_smart_free_port(args.tunnel_port, exclude={args.ctrl_port}, need_quantum_plus=True, scan=srv_scan)
+    if smart_tp != args.tunnel_port:
+        cprint(f"{YELLOW}  ! Tunnel port {args.tunnel_port} busy — switched to free port {smart_tp}{NC}")
+        args.tunnel_port = smart_tp
+
     done_event = threading.Event()
     lock = threading.Lock()
-    state = {"map_bind": None, "map_target": None, "spec": None, "client_ip": "", "server_local_ip": server_local_ip, "cf_cfg": None}
+    state = {"map_bind": None, "map_target": None, "spec": None, "client_ip": "", "server_local_ip": server_local_ip, "cf_cfg": None, "tun_la": "10.255.254.1", "tun_ra": "10.255.254.2"}
 
     link_payload = {
         "v": 1,
@@ -1564,6 +1780,10 @@ def run_server_mode(args):
                             reason = paqet_net.get("reason", "network detection failed")
                             cprint(f"  [{data.get('idx', '?')}/{data.get('total', '?')}] Server skipping {spec['label']} ({reason})")
                             return self._reply(200, {"ok": False, "skipped": True, "reason": f"server: {reason}"})
+                    tun_la, tun_ra, srv_tun_name, cli_tun_name = pick_free_tun_resources(
+                        extra_ips=data.get("client_busy_tun_ips"),
+                        extra_names=data.get("client_busy_ifaces"),
+                    )
                     ctx = {
                         "psk": psk,
                         "profile_id": "DC-LINKTEST",
@@ -1576,6 +1796,10 @@ def run_server_mode(args):
                         "map_target": map_target,
                         "cert": cert,
                         "key": key,
+                        "tun_la": tun_la,
+                        "tun_ra": tun_ra,
+                        "srv_tun_name": srv_tun_name,
+                        "cli_tun_name": cli_tun_name,
                     }
                     if spec["transport"] == "quantom-paqet-x":
                         ctx["paqet_net"] = paqet_net
@@ -1594,7 +1818,9 @@ def run_server_mode(args):
                     state["map_bind"] = map_bind
                     state["map_target"] = map_target
                     state["spec"] = spec
-                    return self._reply(200, {"ok": True, "map_bind": map_bind})
+                    state["tun_la"] = tun_la
+                    state["tun_ra"] = tun_ra
+                    return self._reply(200, {"ok": True, "map_bind": map_bind, "tun_la": tun_la, "tun_ra": tun_ra, "cli_tun_name": cli_tun_name})
 
             if self.path == "/probe_tunnel":
                 with lock:
@@ -1605,7 +1831,7 @@ def run_server_mode(args):
                         return self._reply(200, {"ok": False, "error": f"server: {err}"})
                     targets = [("127.0.0.1", state["map_bind"])]
                     if state["spec"] and state["spec"]["transport"] == "tun":
-                        targets.append(("10.254.254.2", state["map_target"]))
+                        targets.append((state.get("tun_ra", "10.255.254.2"), state["map_target"]))
 
                     def _srv_abort():
                         if not runner.is_alive():
@@ -2056,12 +2282,16 @@ def run_client_mode(args):
     streams = 2 if is_quick else 4
 
     cf_cfg = None
+    cli_scan = scan_occupied_resources()
     if args.cf_domain and args.cf_edge_ip:
+        smart_orig = pick_smart_free_port(args.cf_origin_port, scan=cli_scan)
+        if smart_orig != args.cf_origin_port:
+            cprint(f"{YELLOW}  ! CF origin port {args.cf_origin_port} busy — using {smart_orig}{NC}")
         cf_cfg = {
             "host": args.cf_domain,
             "port": args.cf_port,
             "edge_ip": args.cf_edge_ip,
-            "origin_port": args.cf_origin_port,
+            "origin_port": smart_orig,
         }
 
     paqet_bin = resolve_paqet_binary(getattr(args, "paqet", ""))
@@ -2119,7 +2349,15 @@ def run_client_mode(args):
                     "/start_server",
                     token,
                     method="POST",
-                    payload={"spec": spec, "map_target": echo_port, "client_ip": seen_cli_ip, "idx": idx, "total": total},
+                    payload={
+                        "spec": spec,
+                        "map_target": echo_port,
+                        "client_ip": seen_cli_ip,
+                        "idx": idx,
+                        "total": total,
+                        "client_busy_tun_ips": sorted(cli_scan["tun_ips"]),
+                        "client_busy_ifaces": sorted(cli_scan["tun_names"]),
+                    },
                     timeout=20,
                 )
             except Exception as exc:
@@ -2148,6 +2386,9 @@ def run_client_mode(args):
                 "client_local_ip": cli_local_ip,
                 "cert": cert,
                 "key": key,
+                "tun_la": srv_resp.get("tun_la", "10.255.254.1"),
+                "tun_ra": srv_resp.get("tun_ra", "10.255.254.2"),
+                "cli_tun_name": srv_resp.get("cli_tun_name", "dctst0"),
             }
             if spec["transport"] == "quantom-paqet-x":
                 ctx["paqet_net"] = paqet_net

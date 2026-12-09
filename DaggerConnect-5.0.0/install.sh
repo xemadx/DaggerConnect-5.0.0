@@ -599,24 +599,379 @@ validate_public_ip() {
     return 0
 }
 
-check_tun_addr_collision() {
-    local la="$1" ra="$2" gw_ip="" hit=""
-    gw_ip=$(ip -4 route show default 2>/dev/null | awk '/default/ {for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}' | head -1 || true)
-    if [ -n "$gw_ip" ] && { [ "$la" = "$gw_ip" ] || [ "$ra" = "$gw_ip" ]; }; then
-        hit="default gateway (${gw_ip})"
-    fi
-    if [ -z "$hit" ]; then
-        local local_if_ip
-        local_if_ip=$(ip -4 -o addr show 2>/dev/null | awk -v a="$la" -v b="$ra" '
-            $2 !~ /^(lo|dc|dagger)/ {
-                split($4, p, "/");
-                if (p[1] == a || p[1] == b) { print $2 " (" p[1] ")"; exit }
-            }' || true)
-        [ -n "$local_if_ip" ] && hit="local interface ${local_if_ip}"
-    fi
-    if [ -n "$hit" ]; then
-        warn "TUN point-to-point IP (${la} <-> ${ra}) collides with ${hit} — starting this TUN can disrupt networking!"
+_dc_alloc_py() {
+    local act="$1"
+    shift
+    DC_ALLOC_ACT="$act" \
+    DC_ALLOC_CFG_DIR="${CONFIG_DIR:-/etc/DaggerConnect}" \
+    DC_ALLOC_SKIP_SVC="${SERVICE_NAME:-}" \
+    python3 - "$@" <<'PY'
+import glob, ipaddress, json, os, random, re, socket, subprocess, sys
+
+act = os.environ.get("DC_ALLOC_ACT", "")
+cfg_dir = os.environ.get("DC_ALLOC_CFG_DIR", "/etc/DaggerConnect")
+skip_svc = (os.environ.get("DC_ALLOC_SKIP_SVC", "") or "").strip()
+
+def add_port_from_addr(val, bucket, owner=""):
+    if not val:
+        return
+    s = str(val).strip()
+    m = re.search(r":(\d{1,5})$", s)
+    if m:
+        p = int(m.group(1))
+        if 1 <= p <= 65535:
+            bucket.setdefault(p, owner)
+
+def collect_os_ports():
+    busy = set()
+    for kind, pth in (("tcp", "/proc/net/tcp"), ("tcp", "/proc/net/tcp6"), ("udp", "/proc/net/udp"), ("udp", "/proc/net/udp6")):
+        try:
+            with open(pth, encoding="utf-8", errors="ignore") as f:
+                lines = f.readlines()[1:]
+            for ln in lines:
+                cols = ln.split()
+                if len(cols) < 4:
+                    continue
+                local_hex, state = cols[1], cols[3]
+                if ":" not in local_hex:
+                    continue
+                port = int(local_hex.rsplit(":", 1)[1], 16)
+                if port <= 0:
+                    continue
+                if kind == "tcp" and state == "0A":
+                    busy.add(port)
+                elif kind == "udp":
+                    busy.add(port)
+        except OSError:
+            pass
+    return busy
+
+def collect_cfg_resources():
+    ports = {}
+    tun_ips = {}
+    tun_names = {}
+    if not cfg_dir or not os.path.isdir(cfg_dir):
+        return ports, tun_ips, tun_names
+    files = sorted(glob.glob(os.path.join(cfg_dir, "*.json")) + glob.glob(os.path.join(cfg_dir, "*.yaml")))
+    for fp in files:
+        svc = os.path.splitext(os.path.basename(fp))[0]
+        if skip_svc and svc == skip_svc:
+            continue
+        try:
+            txt = open(fp, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        doc = None
+        if fp.endswith(".json") or txt.lstrip().startswith("{"):
+            try:
+                doc = json.loads(txt)
+            except Exception:
+                doc = None
+        if isinstance(doc, dict):
+            tr = str(doc.get("transport", ""))
+            for lst in (doc.get("listeners") or []):
+                if not isinstance(lst, dict):
+                    continue
+                addr = str(lst.get("addr", ""))
+                add_port_from_addr(addr, ports, f"service {svc}")
+                m = re.search(r":(\d{1,5})$", addr)
+                if m and tr == "quantum+":
+                    ports.setdefault(min(65535, int(m.group(1)) + 10000), f"service {svc} (quantum+ UDP)")
+                for mp in (lst.get("maps") or []):
+                    if isinstance(mp, dict):
+                        add_port_from_addr(mp.get("bind"), ports, f"service {svc} map")
+            s5 = doc.get("socks5")
+            if isinstance(s5, dict) and s5.get("enabled"):
+                add_port_from_addr(s5.get("bind"), ports, f"service {svc} socks5")
+            xh = doc.get("xhttp") or {}
+            if isinstance(xh, dict):
+                cdn = xh.get("cdn") or {}
+                if isinstance(cdn, dict) and cdn.get("enabled"):
+                    add_port_from_addr(cdn.get("origin_bind"), ports, f"service {svc} origin")
+            ipx = doc.get("ipx") or {}
+            if isinstance(ipx, dict) and ipx.get("l4_port"):
+                try:
+                    p = int(ipx["l4_port"])
+                    if 1 <= p <= 65535:
+                        ports.setdefault(p, f"service {svc} tun")
+                except Exception:
+                    pass
+            tun = doc.get("tun") or {}
+            if isinstance(tun, dict):
+                for k in ("local_addr", "remote_addr"):
+                    ip_v = str(tun.get(k, "")).split("/")[0].strip()
+                    if ip_v:
+                        tun_ips.setdefault(ip_v, f"service {svc}")
+                tname = str(tun.get("name", "")).strip()
+                if tname:
+                    tun_names.setdefault(tname, svc)
+        else:
+            # YAML scan (paqet / yaml configs)
+            for m in re.finditer(r'(?m)^\s*(?:listen|origin_bind):\s*"?([^"\n]+)"?\s*$', txt):
+                add_port_from_addr(m.group(1), ports, f"service {svc}")
+            for m in re.finditer(r'(?m)^\s*-\s*listen:\s*"?([^"\n]+)"?\s*$', txt):
+                add_port_from_addr(m.group(1), ports, f"service {svc} forward")
+            in_listen = False
+            for ln in txt.splitlines():
+                if re.match(r'^listen:\s*$', ln):
+                    in_listen = True
+                    continue
+                if in_listen:
+                    m = re.match(r'^\s+addr:\s*"?([^"\s]+)"?', ln)
+                    if m:
+                        add_port_from_addr(m.group(1), ports, f"service {svc}")
+                        in_listen = False
+                    elif not ln.startswith((" ", "\t")):
+                        in_listen = False
+            for m in re.finditer(r'(?m)^\s*(?:local_addr|remote_addr):\s*"?(\d+\.\d+\.\d+\.\d+)', txt):
+                tun_ips.setdefault(m.group(1), f"service {svc}")
+            m = re.search(r'(?m)^\s*l4_port:\s*(\d+)', txt)
+            if m:
+                p = int(m.group(1))
+                if 1 <= p <= 65535:
+                    ports.setdefault(p, f"service {svc} tun")
+            in_tun = False
+            for ln in txt.splitlines():
+                if re.match(r'^tun:\s*$', ln):
+                    in_tun = True
+                    continue
+                if in_tun:
+                    m = re.match(r'^\s+name:\s*"?([A-Za-z0-9_-]{1,15})"?', ln)
+                    if m:
+                        tun_names.setdefault(m.group(1), svc)
+                        in_tun = False
+                    elif not ln.startswith((" ", "\t")):
+                        in_tun = False
+    return ports, tun_ips, tun_names
+
+def collect_os_net():
+    gw_ips = set()
+    if_ips = {}
+    routes = []
+    if_names = set()
+    try:
+        if_names.update(os.listdir("/sys/class/net"))
+    except OSError:
+        pass
+    try:
+        out = subprocess.check_output(["ip", "-4", "route", "show"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for ln in out.splitlines():
+            toks = ln.split()
+            if "via" in toks and toks.index("via") + 1 < len(toks):
+                gw_ips.add(toks[toks.index("via") + 1])
+            if toks and "/" in toks[0]:
+                try:
+                    routes.append(ipaddress.IPv4Network(toks[0], strict=False))
+                except ValueError:
+                    pass
+            elif toks and re.match(r"^\d+\.\d+\.\d+\.\d+$", toks[0]):
+                routes.append(ipaddress.IPv4Network(toks[0] + "/32", strict=False))
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["ip", "-4", "-o", "addr", "show"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for ln in out.splitlines():
+            cols = ln.split()
+            if len(cols) >= 4:
+                dev = cols[1]
+                ip_part = cols[3].split("/")[0]
+                if dev not in ("lo",) and not dev.startswith(("dc", "dagger")):
+                    if_ips.setdefault(ip_part, dev)
+                elif dev.startswith(("dc", "dagger")):
+                    if_ips.setdefault(ip_part, dev)
+                try:
+                    routes.append(ipaddress.IPv4Network(cols[3], strict=False))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return gw_ips, if_ips, routes, if_names
+
+def can_bind_port(p):
+    for fam, sock_t in ((socket.AF_INET, socket.SOCK_STREAM), (socket.AF_INET, socket.SOCK_DGRAM)):
+        try:
+            s = socket.socket(fam, sock_t)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("0.0.0.0", p))
+            s.close()
+        except OSError:
+            return False
+    return True
+
+def is_port_free(p, os_ports, cfg_ports, excl, mode):
+    if p < 1 or p > 65535 or p in excl or p in os_ports or p in cfg_ports:
+        return False
+    if p == 22:
+        return False
+    if mode in ("paqet", "test") and p in (80, 443):
+        return False
+    if mode == "test":
+        qplus = min(65535, p + 10000)
+        if qplus in excl or qplus in os_ports or qplus in cfg_ports:
+            return False
+        if not can_bind_port(qplus):
+            return False
+    return can_bind_port(p)
+
+args = sys.argv[1:]
+if act == "port":
+    pref = int(args[0]) if len(args) > 0 and args[0].isdigit() else 8443
+    excl = {int(x) for x in (args[1].split(",") if len(args) > 1 and args[1] else []) if x.isdigit()}
+    mode = args[2] if len(args) > 2 else "normal"
+    os_ports = collect_os_ports()
+    cfg_ports, _, _ = collect_cfg_resources()
+    cands = [pref]
+    if mode == "cf":
+        cands += [8443, 2053, 2083, 2087, 2096, 443]
+    for c in cands:
+        if is_port_free(c, os_ports, cfg_ports, excl, mode):
+            print(c)
+            sys.exit(0)
+    rng_hi = 54000 if mode == "test" else 61000
+    for _ in range(120):
+        p = random.randint(10000, rng_hi)
+        if is_port_free(p, os_ports, cfg_ports, excl, mode):
+            print(p)
+            sys.exit(0)
+    for p in range(10000, 65000):
+        if is_port_free(p, os_ports, cfg_ports, excl, mode):
+            print(p)
+            sys.exit(0)
+    print(pref)
+elif act == "check_port":
+    p = int(args[0])
+    os_ports = collect_os_ports()
+    cfg_ports, _, _ = collect_cfg_resources()
+    if p in cfg_ports:
+        print(f"configured in {cfg_ports[p]}")
+        sys.exit(1)
+    if p in os_ports or not can_bind_port(p):
+        print("currently listening/bound on this host")
+        sys.exit(1)
+    sys.exit(0)
+elif act == "tun_pair":
+    _, tun_ips, _ = collect_cfg_resources()
+    gw_ips, if_ips, routes, _ = collect_os_net()
+    busy = set(tun_ips.keys()) | gw_ips | set(if_ips.keys())
+    def pair_free(a, b):
+        if a in busy or b in busy:
+            return False
+        ip_a, ip_b = ipaddress.IPv4Address(a), ipaddress.IPv4Address(b)
+        for net in routes:
+            if net.prefixlen >= 8 and (ip_a in net or ip_b in net):
+                return False
+        return True
+    for second in (254, 253, 252, 251):
+        for third in range(254, 0, -1):
+            a, b = f"10.{second}.{third}.1", f"10.{second}.{third}.2"
+            if pair_free(a, b):
+                print(f"{a} {b}")
+                sys.exit(0)
+    for _ in range(100):
+        second, third = random.randint(200, 250), random.randint(1, 254)
+        a, b = f"10.{second}.{third}.1", f"10.{second}.{third}.2"
+        if pair_free(a, b):
+            print(f"{a} {b}")
+            sys.exit(0)
+    print("10.254.254.1 10.254.254.2")
+elif act == "check_tun":
+    la, ra = args[0], args[1]
+    _, tun_ips, _ = collect_cfg_resources()
+    gw_ips, if_ips, _, _ = collect_os_net()
+    if la in gw_ips or ra in gw_ips:
+        gw = la if la in gw_ips else ra
+        print(f"default gateway ({gw})")
+        sys.exit(1)
+    if la in if_ips or ra in if_ips:
+        ip_h = la if la in if_ips else ra
+        print(f"local interface {if_ips[ip_h]} ({ip_h})")
+        sys.exit(1)
+    if la in tun_ips or ra in tun_ips:
+        ip_h = la if la in tun_ips else ra
+        print(f"existing {tun_ips[ip_h]} ({ip_h})")
+        sys.exit(1)
+    sys.exit(0)
+elif act == "tun_name":
+    pref = re.sub(r"[^A-Za-z0-9_-]", "", args[0] if args else "dc0")[:15] or "dc0"
+    _, _, tun_names = collect_cfg_resources()
+    _, _, _, if_names = collect_os_net()
+    busy_names = set(tun_names.keys()) | if_names
+    if pref not in busy_names:
+        print(pref)
+        sys.exit(0)
+    base = pref[:12]
+    for idx in range(2, 999):
+        cand = f"{base}{idx}"[:15]
+        if cand not in busy_names:
+            print(cand)
+            sys.exit(0)
+    print(pref)
+PY
+}
+
+pick_smart_port() {
+    local pref="${1:-8443}" excl="${2:-}" mode="${3:-normal}" out=""
+    out=$(_dc_alloc_py port "$pref" "$excl" "$mode" 2>/dev/null || true)
+    case "$out" in
+        ''|*[!0-9]*) out="$pref" ;;
+    esac
+    printf '%s\n' "$out"
+}
+
+check_port_occupied() {
+    local port="$1"
+    if _DC_PORT_REASON=$(_dc_alloc_py check_port "$port" 2>/dev/null); then
         return 1
+    fi
+    return 0
+}
+
+ask_free_port() {
+    local _afp_var="$1" _afp_prompt="$2" _afp_pref="$3" _afp_lo="${4:-1}" _afp_hi="${5:-65535}" _afp_mode="${6:-normal}" _afp_excl="${7:-}"
+    local _afp_def _afp_val _afp_busy
+    _afp_def=$(pick_smart_port "$_afp_pref" "$_afp_excl" "$_afp_mode")
+    if [ "$_afp_def" != "$_afp_pref" ]; then
+        info "Port ${_afp_pref} is occupied — suggesting free port ${_afp_def}."
+    fi
+    while true; do
+        ask_num_range _afp_val "$_afp_prompt" "$_afp_def" "$_afp_lo" "$_afp_hi"
+        if check_port_occupied "$_afp_val"; then
+            warn "Port ${_afp_val} is already in use (${_DC_PORT_REASON:-busy on host})."
+            ask _afp_busy "Use occupied port ${_afp_val} anyway? (y/n)" "n"
+            [ "$_afp_busy" = "y" ] || [ "$_afp_busy" = "Y" ] || continue
+        fi
+        printf -v "$_afp_var" '%s' "$_afp_val"
+        return 0
+    done
+}
+
+pick_smart_tun_pair() {
+    local out=""
+    out=$(_dc_alloc_py tun_pair 2>/dev/null || true)
+    if [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        printf '%s\n' "$out"
+    else
+        printf '10.254.254.1 10.254.254.2\n'
+    fi
+}
+
+pick_smart_tun_name() {
+    local pref="${1:-dc0}" out=""
+    out=$(_dc_alloc_py tun_name "$pref" 2>/dev/null || true)
+    if [[ "$out" =~ ^[A-Za-z0-9_-]{1,15}$ ]]; then
+        printf '%s\n' "$out"
+    else
+        printf '%s\n' "${pref:0:15}"
+    fi
+}
+
+check_tun_addr_collision() {
+    local la="$1" ra="$2" hit=""
+    if ! hit=$(_dc_alloc_py check_tun "$la" "$ra" 2>/dev/null); then
+        if [ -n "$hit" ]; then
+            warn "TUN point-to-point IP (${la} <-> ${ra}) collides with ${hit} — starting this TUN can disrupt networking!"
+            return 1
+        fi
     fi
     return 0
 }
@@ -911,7 +1266,7 @@ ask_xhttp_cdn() {
         echo -e "  ${DIM}Cloudflare connects to THIS machine. Point your domain's DNS record${NC}"
         echo -e "  ${DIM}here, orange cloud on, and open the port below in the firewall.${NC}"
         echo ""
-        ask_num_range XHTTP_ORIGIN_PORT "Origin port" 8443 1 65535
+        ask_free_port XHTTP_ORIGIN_PORT "Origin port" 8443 1 65535 normal
 
         echo ""
         local mine
@@ -1468,7 +1823,7 @@ ask_ports() {
                 warn "Invalid mapping: $_p. Use ports 1-65535 and tcp/udp/both."
                 continue
             fi
-            local protocol bind target
+            local protocol bind target _use_busy_map
             IFS='|' read -r protocol bind target <<< "$parsed"
             normalized="${bind}=${target}/${protocol}"
             duplicate=false
@@ -1481,6 +1836,11 @@ ask_ports() {
                     break
                 fi
             done
+            if [ "$duplicate" = false ] && check_port_occupied "$bind"; then
+                warn "Local bind port ${bind} is already in use (${_DC_PORT_REASON:-busy on host})."
+                ask _use_busy_map "Add occupied port ${bind} anyway? (y/n)" "n"
+                [ "$_use_busy_map" = "y" ] || [ "$_use_busy_map" = "Y" ] || duplicate=true
+            fi
             [ "$duplicate" = true ] || PORTS+=("$normalized")
         done
     done
@@ -1559,15 +1919,34 @@ ask_connection_pool() {
 }
 
 ask_socks5() {
+    local smart_s5_port smart_s5_def s5_port _use_busy_s5
+    smart_s5_port=$(pick_smart_port 6060)
+    smart_s5_def="127.0.0.1:${smart_s5_port}"
     echo ""
     ui_box_top "Standalone SOCKS5 Proxy" "Optional"
-    ui_box_line "${C_MUTED}Expose a local SOCKS5 proxy over this tunnel (default 127.0.0.1:6060).${NC}"
+    ui_box_line "${C_MUTED}Expose a local SOCKS5 proxy over this tunnel (suggested ${smart_s5_def}).${NC}"
     ui_box_bottom
     echo ""
     ask SOCKS5_CHOICE "Enable SOCKS5 proxy? (y/n)" "n"
     if [ "$SOCKS5_CHOICE" = "y" ] || [ "$SOCKS5_CHOICE" = "Y" ]; then
         SOCKS5_ENABLED="true"
-        ask SOCKS5_BIND "SOCKS5 bind address  (keep on 127.0.0.1 unless you add auth)" "127.0.0.1:6060"
+        while true; do
+            ask SOCKS5_BIND "SOCKS5 bind address  (keep on 127.0.0.1 unless you add auth)" "$smart_s5_def"
+            if [[ "$SOCKS5_BIND" =~ :([0-9]{1,5})$ ]]; then
+                s5_port=$((10#${BASH_REMATCH[1]}))
+                if [ "$s5_port" -lt 1 ] || [ "$s5_port" -gt 65535 ]; then
+                    warn "Port must be between 1 and 65535."
+                    continue
+                fi
+                if check_port_occupied "$s5_port"; then
+                    warn "SOCKS5 port ${s5_port} is already in use (${_DC_PORT_REASON:-busy on host})."
+                    ask _use_busy_s5 "Use occupied port ${s5_port} anyway? (y/n)" "n"
+                    [ "$_use_busy_s5" = "y" ] || [ "$_use_busy_s5" = "Y" ] || continue
+                fi
+                break
+            fi
+            warn "Use IP:port format, e.g. ${smart_s5_def}."
+        done
     else
         SOCKS5_ENABLED="false"
         SOCKS5_BIND=""
@@ -1596,6 +1975,7 @@ ask_num_range() {
 }
 
 ask_tun_encapsulation() {
+    local side="${1:-server}"
     echo ""
     ui_box_top "TUN Encapsulation Profile" "1-6"
     ui_box_line "  ${C_GOLD}1)${NC} ${C_WHITE}tcp${NC}   ${C_MUTED}TCP-framed IPX${NC}       ${C_GOLD}4)${NC} ${C_WHITE}gre${NC}   ${C_MUTED}GRE protocol 47${NC}"
@@ -1618,7 +1998,13 @@ ask_tun_encapsulation() {
     TUN_ENCAP=ipx
     TUN_L4_PORT=""
     case "$TUN_PROFILE" in
-        tcp|udp) ask_num_range TUN_L4_PORT "Service port (match both ends)" 443 1 65535 ;;
+        tcp|udp)
+            if [ "$side" = "server" ]; then
+                ask_free_port TUN_L4_PORT "Service port (match both ends)" 443 1 65535 normal
+            else
+                ask_num_range TUN_L4_PORT "Service port (match Server)" 443 1 65535
+            fi
+            ;;
     esac
     return 0
 }
@@ -1670,12 +2056,23 @@ ask_server_endpoint() {
 ask_tun_liveness() {
     info "Preserve /var/lib/DaggerConnect/.tun-nonce-v1 across upgrades."
     info "If nonce state is deleted or rolled back, replace the pair PSK on BOTH peers."
-    local device_default
+    local device_default smart_name
     device_default="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
+    device_default=$(pick_smart_tun_name "$device_default")
     while true; do
         ask TUN_NAME "TUN device name (unique for this profile)" "$device_default"
-        [[ "$TUN_NAME" =~ ^[A-Za-z0-9_-]{1,15}$ ]] && break
-        warn "Use 1-15 letters, digits, underscores or hyphens."
+        if ! [[ "$TUN_NAME" =~ ^[A-Za-z0-9_-]{1,15}$ ]]; then
+            warn "Use 1-15 letters, digits, underscores or hyphens."
+            continue
+        fi
+        smart_name=$(pick_smart_tun_name "$TUN_NAME")
+        if [ "$smart_name" != "$TUN_NAME" ]; then
+            warn "Interface ${TUN_NAME} already exists on this host or in another service (free suggestion: ${smart_name})."
+            local _use_busy_tun
+            ask _use_busy_tun "Use ${TUN_NAME} anyway? (y/n)" "n"
+            [ "$_use_busy_tun" = "y" ] || [ "$_use_busy_tun" = "Y" ] || continue
+        fi
+        break
     done
     ask_num_range TUN_HEARTBEAT_SEC "Heartbeat interval (sec)" 10 1 60
     local min_idle=$((TUN_HEARTBEAT_SEC * 3))
@@ -3625,8 +4022,10 @@ install_server() {
     elif [ "$TRANSPORT" = "xhttp" ] || [ "$TRANSPORT" = "xhttps" ]; then
         :
     elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        local _pq_def
+        _pq_def=$(pick_smart_port 8888 "" paqet)
         while true; do
-            ask_num_range PORT "Remote Client listen port (avoid 22/80/443)" 8888 1 65535
+            ask_num_range PORT "Remote Client listen port (avoid 22/80/443)" "$_pq_def" 1 65535
             if [ "$PORT" = "22" ]; then
                 warn "Port 22 is SSH — quantom-paqet-x iptables NOTRACK/RST rules will disrupt SSH!"
                 ask _PAQET_P22 "Use a different port? (y/n)" "y"
@@ -3638,7 +4037,7 @@ install_server() {
         done
         echo ""
     else
-        ask_num_range PORT "Listen port" 8443 1 65535
+        ask_free_port PORT "Listen port" 8443 1 65535 normal
         echo ""
     fi
 
@@ -3683,7 +4082,7 @@ install_server() {
                 PORT="$XHTTP_CDN_PORT"
             else
                 echo ""
-                ask_num_range PORT "Listen port" 8443 1 65535
+                ask_free_port PORT "Listen port" 8443 1 65535 normal
             fi
             echo ""
             ;;
@@ -3692,7 +4091,7 @@ install_server() {
             echo ""
             ;;
         tun)
-            ask_tun_encapsulation
+            ask_tun_encapsulation server
             echo ""
             _DEFAULT_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)
             while true; do
@@ -3708,15 +4107,17 @@ install_server() {
                 warn "Enter a valid IPv4 address different from Server real IP."
             done
             echo ""
+            local _tun_def_la _tun_def_ra
+            read -r _tun_def_la _tun_def_ra < <(pick_smart_tun_pair)
             while true; do
                 while true; do
-                    ask TUN_LOCAL_ADDR "TUN local IP   (server side, e.g. 10.254.254.1)" "10.254.254.1"
+                    ask TUN_LOCAL_ADDR "TUN local IP   (server side, e.g. ${_tun_def_la})" "${_tun_def_la}"
                     TUN_LOCAL_ADDR="${TUN_LOCAL_ADDR%%/*}"
                     validate_ip "$TUN_LOCAL_ADDR" && break
                     warn "Enter a valid IPv4 address (no CIDR needed)."
                 done
                 while true; do
-                    ask TUN_REMOTE_ADDR "TUN remote IP  (client side, e.g. 10.254.254.2)" "10.254.254.2"
+                    ask TUN_REMOTE_ADDR "TUN remote IP  (client side, e.g. ${_tun_def_ra})" "${_tun_def_ra}"
                     TUN_REMOTE_ADDR="${TUN_REMOTE_ADDR%%/*}"
                     if validate_ip "$TUN_REMOTE_ADDR" && [ "$TUN_REMOTE_ADDR" != "$TUN_LOCAL_ADDR" ]; then
                         break
@@ -3911,7 +4312,7 @@ install_client() {
         :
     elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
         while true; do
-            ask_num_range PORT "Listen port (must match Server; avoid 22/80/443)" 8888 1 65535
+            ask_free_port PORT "Listen port (must match Server; avoid 22/80/443)" 8888 1 65535 paqet
             if [ "$PORT" = "22" ]; then
                 warn "Port 22 is SSH — quantom-paqet-x iptables NOTRACK/RST rules will disrupt SSH!"
                 ask _PAQET_P22 "Use a different port? (y/n)" "y"
@@ -3998,7 +4399,7 @@ install_client() {
             echo ""
             ;;
         tun)
-            ask_tun_encapsulation
+            ask_tun_encapsulation client
             echo ""
             _DEFAULT_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)
             while true; do
@@ -4014,15 +4415,17 @@ install_client() {
                 warn "Enter a valid IPv4 address different from Client real IP."
             done
             echo ""
+            local _tun_def_ra _tun_def_la
+            read -r _tun_def_ra _tun_def_la < <(pick_smart_tun_pair)
             while true; do
                 while true; do
-                    ask TUN_LOCAL_ADDR "TUN local IP   (client side, e.g. 10.254.254.2)" "10.254.254.2"
+                    ask TUN_LOCAL_ADDR "TUN local IP   (client side, e.g. ${_tun_def_la})" "${_tun_def_la}"
                     TUN_LOCAL_ADDR="${TUN_LOCAL_ADDR%%/*}"
                     validate_ip "$TUN_LOCAL_ADDR" && break
                     warn "Enter a valid IPv4 address (no CIDR needed)."
                 done
                 while true; do
-                    ask TUN_REMOTE_ADDR "TUN remote IP  (server side, e.g. 10.254.254.1)" "10.254.254.1"
+                    ask TUN_REMOTE_ADDR "TUN remote IP  (server side, e.g. ${_tun_def_ra})" "${_tun_def_ra}"
                     TUN_REMOTE_ADDR="${TUN_REMOTE_ADDR%%/*}"
                     if validate_ip "$TUN_REMOTE_ADDR" && [ "$TUN_REMOTE_ADDR" != "$TUN_LOCAL_ADDR" ]; then
                         break
@@ -5467,8 +5870,12 @@ PY
 
     if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
         PORT="$XHTTP_CDN_PORT"
+    elif [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        PORT=$(pick_smart_port "$PORT" "" paqet)
+        ask_num_range PORT "Remote Client listen port (avoid 22/80/443)" "$PORT" 1 65535
+        echo ""
     elif [ "$TRANSPORT" != "tun" ]; then
-        ask_num_range PORT "Listen port" "$PORT" 1 65535
+        ask_free_port PORT "Listen port" "$PORT" 1 65535 normal
         echo ""
     fi
 
@@ -5506,12 +5913,11 @@ PY
         TUN_ENCAP="ipx"
         TUN_L4_PORT="$PORT"
         if [ "$TUN_PROFILE" = "tcp" ] || [ "$TUN_PROFILE" = "udp" ]; then
-            ask_num_range TUN_L4_PORT "TUN L4 service port (match both ends)" "$PORT" 1 65535
+            ask_free_port TUN_L4_PORT "TUN L4 service port (match both ends)" "$PORT" 1 65535 normal
         fi
-        TUN_LOCAL_ADDR="10.254.254.1"
-        TUN_REMOTE_ADDR="10.254.254.2"
+        read -r TUN_LOCAL_ADDR TUN_REMOTE_ADDR < <(pick_smart_tun_pair)
         TUN_IFACE=""
-        TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
+        TUN_NAME=$(pick_smart_tun_name "dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')")
         TUN_HEARTBEAT_SEC="10"
         TUN_IDLE_TIMEOUT_SEC="90"
         TUN_SPOOF_SRC=""
@@ -5708,6 +6114,13 @@ PY
     CERT_FILE=""; KEY_FILE=""
     if [ "$TRANSPORT" = "xhttps" ] && [ "$XHTTP_CDN" = "true" ]; then
         SERVER_PORT="$XHTTP_ORIGIN_PORT"
+        if check_port_occupied "$SERVER_PORT"; then
+            warn "Cloudflare origin port ${SERVER_PORT} is already occupied (${_DC_PORT_REASON:-busy on host})."
+            local _use_busy_cf
+            ask _use_busy_cf "Use port ${SERVER_PORT} anyway? (y/n)" "n"
+            [ "$_use_busy_cf" = "y" ] || [ "$_use_busy_cf" = "Y" ] || ask_free_port SERVER_PORT "Origin port on THIS client" "$SERVER_PORT" 1 65535 normal
+            XHTTP_ORIGIN_PORT="$SERVER_PORT"
+        fi
         [ -n "$XHTTP_PUBLIC_IP" ] || XHTTP_PUBLIC_IP=$(detect_server_public_ip 2>/dev/null || true)
         make_self_signed_cert "${XHTTP_CDN_HOST:-daggerconnect.local}"
     fi
@@ -5749,10 +6162,16 @@ PY
             warn "Spoof src=${TUN_SPOOF_SRC} active — requires Foreign VPS/ISP without BCP38 anti-spoof egress drops."
         fi
         TUN_IFACE=""
-        TUN_NAME="dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')"
+        TUN_NAME=$(pick_smart_tun_name "dc$(printf '%s' "$SERVICE_NAME" | cksum | awk '{print $1}')")
     fi
 
     if [ "$TRANSPORT" = "quantom-paqet-x" ]; then
+        if check_port_occupied "$SERVER_PORT"; then
+            warn "Listen port ${SERVER_PORT} is already in use (${_DC_PORT_REASON:-busy on host})."
+            local _use_busy_pq
+            ask _use_busy_pq "Continue using busy port ${SERVER_PORT}? (y/n)" "n"
+            [ "$_use_busy_pq" = "y" ] || [ "$_use_busy_pq" = "Y" ] || error "Aborted — re-run Server with a free port for quantom-paqet-x."
+        fi
         detect_paqet_network "${SERVER_IP:-1.1.1.1}"
         if [ -z "$PAQET_IFACE" ] || ! validate_ip "$PAQET_LOCAL_IP" || ! validate_mac "$PAQET_ROUTER_MAC"; then
             ask_paqet_network client "${SERVER_IP:-1.1.1.1}"
@@ -5844,12 +6263,8 @@ linktest_listen() {
     ask_server_public_ip
     echo ""
     local ctrl_port tunnel_port result_file rc=0
-    ask_num_range ctrl_port "Control port (TCP/UDP)" 24443 1 65535
-    while true; do
-        ask_num_range tunnel_port "Tunnel test port" 24444 1 65535
-        [ "$tunnel_port" -ne "$ctrl_port" ] && break
-        warn "Tunnel port must differ from Control port."
-    done
+    ask_free_port ctrl_port "Control port (TCP/UDP)" 24443 1 65535 test
+    ask_free_port tunnel_port "Tunnel test port" 24444 1 65535 test "$ctrl_port"
     result_file=$(mktemp /var/tmp/dc-test-result.XXXXXX) || error "Cannot create temporary result file."
     python3 "$BUNDLE_DIR/tester.py" server \
         --launcher "$LAUNCHER" \
@@ -5988,7 +6403,7 @@ linktest_menu() {
                     validate_ip "$cf_edge" && break
                     warn "Enter a valid IPv4 address."
                 done
-                ask_num_range cf_origin "Origin listen port on THIS server" 8443 1 65535
+                ask_free_port cf_origin "Origin listen port on THIS server" 8443 1 65535 normal
             fi
             if [ "$custom_mode" = "true" ]; then
                 [ -f "$BUNDLE_DIR/tester.py" ] || error "Missing tester.py beside install.sh."
